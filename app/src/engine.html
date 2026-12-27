@@ -11,7 +11,7 @@
 // for it); the refresh token only works with the app it was issued for.
 let clientId = '';
 const REDIRECT = 'http://127.0.0.1:8989/login';
-const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify';
+const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-read-recently-played';
 const DEVICE_NAME = 'Aux';
 // Spotify's own limit on a playlist's songs; also bounds the playlists list.
 const MAX_ITEMS = 10000;
@@ -92,6 +92,7 @@ async function finishSignIn(code, state, error) {
   await start();
   if (more && more.t === 'add') await addSong(more, true);
   if (more && more.t === 'like') await likeSong(more);
+  if (more && more.t === 'recent') await loadRecent();
 }
 // Whether a new access token belongs to the account Aux is signed in to.
 async function sameAccount(token) {
@@ -245,20 +246,29 @@ async function search(n, q) {
   const limited = () => reply({ msg: 'Spotify is limiting searches just now. Try again in a while.' });
   if (Date.now() < searchAfter) { limited(); return; }
   try {
-    const r = await api('search?type=track&limit=10&q=' + encodeURIComponent(q), { once: true, cache: 'no-store' }); // no-store: the words stay out of the disk cache
+    const r = await api('search?type=track,album,artist&limit=10&q=' + encodeURIComponent(q), { once: true, cache: 'no-store' }); // no-store: the words stay out of the disk cache
     if (r.status === 429) {
       searchAfter = Date.now() + (Number(r.headers.get('Retry-After')) || SEARCH_WAIT) * 1000;
       limited();
       return;
     }
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    const page = await r.json(), items = [];
+    const page = await r.json(), items = [], albums = [], artists = [];
     for (const tr of page.tracks && page.tracks.items || []) {
       if (!tr || !tr.uri || !tr.album || !tr.album.uri) continue;
       items.push({ name: tr.name || '', artists: (tr.artists || []).map(a => a.name).join(', '),
         uri: tr.is_playable === false ? '' : tr.uri, ms: tr.duration_ms || 0, album: tr.album.uri, img: pickImage(tr.album.images, 56) });
     }
-    reply({ items });
+    for (const al of page.albums && page.albums.items || []) {
+      if (!al || !al.uri) continue;
+      albums.push({ id: al.id || '', uri: al.uri, name: al.name || '', artists: (al.artists || []).map(a => a.name).join(', '),
+        img: pickImage(al.images, 56) });
+    }
+    for (const ar of page.artists && page.artists.items || []) {
+      if (!ar || !ar.uri) continue;
+      artists.push({ id: ar.id || '', uri: ar.uri, name: ar.name || '', img: pickImage(ar.images, 56) });
+    }
+    reply({ items, albums, artists });
   } catch (e) { log('search: ' + e.message); reply({ msg: 'Couldn’t search. Press Enter to try again.' }); }
 }
 // Sends the browser to Spotify to allow more than this sign-in may do, for `what` (see `waiting`).
@@ -331,14 +341,16 @@ async function removeSong(m) {
       return;
     }
     if (m.id === LIKED) {
-      const id = (m.uri || '').split(':').pop();
-      const r = await api('me/tracks?ids=' + encodeURIComponent(id), { method: 'DELETE' });
+      const r = await saveLibrary(m.uri, false);
       if (mine !== session) return;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       send({ ...m, t: 'removed', ok: true });
       return;
     }
-    const r = await api(`playlists/${m.id}/tracks`, { method: 'DELETE', body: JSON.stringify({ tracks: [{ uri: m.uri }] }) });
+    let r = await api(`playlists/${m.id}/items`, { method: 'DELETE', body: JSON.stringify({ items: [{ uri: m.uri }] }) });
+    if (r.status === 404 || r.status === 410) {
+      r = await api(`playlists/${m.id}/tracks`, { method: 'DELETE', body: JSON.stringify({ tracks: [{ uri: m.uri }] }) });
+    }
     const j = await r.json().catch(() => ({}));
     if (mine !== session) return;
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -353,8 +365,7 @@ async function likeSong(m) {
       send({ t: 'likedSong', ok: false, msg: '' });
       return;
     }
-    const id = (m.uri || '').split(':').pop();
-    const r = await api('me/tracks?ids=' + encodeURIComponent(id), { method: m.on ? 'PUT' : 'DELETE' });
+    const r = await saveLibrary(m.uri, !!m.on);
     if (mine !== session) return;
     if (r.status === 403) {
       if (!await askFor({ ...m, t: 'like' })) return;
@@ -365,14 +376,162 @@ async function likeSong(m) {
     send({ t: 'likedSong', ok: true, on: !!m.on, uri: m.uri });
   } catch (e) { log('like: ' + e.message); if (mine === session) send({ t: 'likedSong', ok: false, msg: 'Couldn’t update Liked Songs. Try again.' }); }
 }
+// Saves or removes one library URI. The 2026 endpoints come first; older ones stay as a fallback.
+async function saveLibrary(uri, on) {
+  const method = on ? 'PUT' : 'DELETE';
+  let r = await api('me/library?uris=' + encodeURIComponent(uri), { method });
+  if (r.status === 404 || r.status === 410) {
+    const id = (uri || '').split(':').pop();
+    r = await api('me/tracks?ids=' + encodeURIComponent(id), { method });
+  }
+  return r;
+}
+async function libraryHas(uri) {
+  let r = await api('me/library/contains?uris=' + encodeURIComponent(uri));
+  if (r.status === 404 || r.status === 410) {
+    const id = (uri || '').split(':').pop();
+    const old = await apiJson('me/tracks/contains?ids=' + encodeURIComponent(id));
+    return Array.isArray(old) && old[0] === true;
+  }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  return Array.isArray(j) && j[0] === true;
+}
+async function createPlaylist(m) {
+  const mine = session;
+  try {
+    if (!may('playlist-modify-private') && !may('playlist-modify-public')) {
+      if (!await askFor({ ...m, t: 'add' })) return;
+      send({ t: 'made', ok: false, msg: '' });
+      return;
+    }
+    const r = await api('me/playlists', { method: 'POST', body: JSON.stringify({ name: m.name, public: false }) });
+    const j = await r.json().catch(() => ({}));
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'made', ok: true, id: j.id || '', name: j.name || m.name });
+    loadPlaylists();
+  } catch (e) { log('create: ' + e.message); if (mine === session) send({ t: 'made', ok: false, msg: 'Couldn’t make that playlist. Try again.' }); }
+}
+async function renamePlaylist(m) {
+  const mine = session;
+  try {
+    const r = await api('playlists/' + m.id, { method: 'PUT', body: JSON.stringify({ name: m.name }) });
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'renamed', ok: true, id: m.id, name: m.name });
+    loadPlaylists();
+  } catch (e) { log('rename: ' + e.message); if (mine === session) send({ t: 'renamed', ok: false, msg: 'Couldn’t rename that playlist. Try again.' }); }
+}
+async function reorderPlaylist(m) {
+  const mine = session;
+  try {
+    const body = { range_start: m.from, insert_before: m.before, range_length: 1 };
+    if (m.snapshot) body.snapshot_id = m.snapshot;
+    let r = await api(`playlists/${m.id}/items`, { method: 'PUT', body: JSON.stringify(body) });
+    if (r.status === 404 || r.status === 410) {
+      r = await api(`playlists/${m.id}/tracks`, { method: 'PUT', body: JSON.stringify(body) });
+    }
+    const j = await r.json().catch(() => ({}));
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'reordered', ok: true, id: m.id, snapshot: j.snapshot_id || '' });
+  } catch (e) { log('reorder: ' + e.message); if (mine === session) send({ t: 'reordered', ok: false, id: m.id, msg: 'Couldn’t move that song. Try again.' }); }
+}
+async function loadRecent() {
+  const mine = session;
+  try {
+    if (!may('user-read-recently-played')) {
+      if (!await askFor({ t: 'recent' })) return;
+      send({ t: 'recent', items: [], ask: true });
+      return;
+    }
+    const r = await api('me/player/recently-played?limit=20');
+    if (mine !== session) return;
+    if (r.status === 403) {
+      if (!await askFor({ t: 'recent' })) return;
+      send({ t: 'recent', items: [], ask: true });
+      return;
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json(), seen = new Set(), items = [];
+    for (const it of j.items || []) {
+      const tr = queueTrack(it && it.track);
+      if (!tr || !tr.uri || seen.has(tr.uri)) continue;
+      seen.add(tr.uri);
+      items.push(tr);
+    }
+    send({ t: 'recent', items });
+  } catch (e) {
+    log('recent: ' + e.message);
+    if (mine === session) send({ t: 'recent', items: [], msg: 'Couldn’t load recently played. Try again.' });
+  }
+}
+async function loadAlbum(m) {
+  const mine = session;
+  try {
+    const album = await apiJson('albums/' + m.id);
+    if (mine !== session) return;
+    const items = [];
+    let page = album.tracks;
+    while (page) {
+      for (const tr of page.items || []) {
+        if (!tr) continue;
+        items.push({ name: tr.name || '', artists: (tr.artists || []).map(a => a.name).join(', '),
+          uri: tr.is_playable === false ? '' : (tr.uri || ''), ms: tr.duration_ms || 0 });
+      }
+      page = page.next ? await apiJson(page.next) : null;
+      if (mine !== session) return;
+    }
+    send({ t: 'album', id: m.id, uri: album.uri || '', name: album.name || '', img: pickImage(album.images, 56), items });
+  } catch (e) {
+    log('album: ' + e.message);
+    if (mine === session) send({ t: 'album', id: m.id, items: [], msg: 'Couldn’t load that album. Try again.' });
+  }
+}
+async function loadArtist(m) {
+  const mine = session;
+  try {
+    const page = await apiJson('artists/' + m.id + '/albums?limit=20');
+    if (mine !== session) return;
+    const albums = [];
+    for (const al of page.items || []) {
+      if (!al || !al.uri) continue;
+      albums.push({ id: al.id || '', uri: al.uri, name: al.name || '', artists: (al.artists || []).map(a => a.name).join(', '),
+        img: pickImage(al.images, 56) });
+    }
+    send({ t: 'artist', id: m.id, name: m.name || '', albums });
+  } catch (e) {
+    log('artist: ' + e.message);
+    if (mine === session) send({ t: 'artist', id: m.id, albums: [], msg: 'Couldn’t load that artist. Try again.' });
+  }
+}
+async function likedMany(m) {
+  const mine = session;
+  const uris = (m.uris || []).filter(Boolean);
+  if (!uris.length) return;
+  try {
+    if (!may('user-library-read')) { send({ t: 'likedMany', uris, on: uris.map(() => false) }); return; }
+    let r = await api('me/library/contains?uris=' + uris.map(encodeURIComponent).join(','));
+    let on;
+    if (r.status === 404 || r.status === 410) {
+      const ids = uris.map(u => (u || '').split(':').pop()).join(',');
+      on = await apiJson('me/tracks/contains?ids=' + encodeURIComponent(ids));
+    } else {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      on = await r.json();
+    }
+    if (mine !== session) return;
+    send({ t: 'likedMany', uris, on: Array.isArray(on) ? on : [] });
+  } catch (e) { log('likedMany: ' + e.message); }
+}
 async function likedNow(m) {
   const mine = session;
   try {
     if (!may('user-library-read') || !m.uri) { send({ t: 'likedNow', uri: m.uri, on: false }); return; }
-    const id = m.uri.split(':').pop();
-    const r = await apiJson('me/tracks/contains?ids=' + encodeURIComponent(id));
+    const on = await libraryHas(m.uri);
     if (mine !== session) return;
-    send({ t: 'likedNow', uri: m.uri, on: Array.isArray(r) && r[0] === true });
+    send({ t: 'likedNow', uri: m.uri, on });
   } catch (e) { log('likedNow: ' + e.message); }
 }
 
@@ -552,6 +711,13 @@ async function cmd(m) {
       case 'remove': await removeSong(m); break;
       case 'like': await likeSong(m); break;
       case 'likedNow': await likedNow(m); break;
+      case 'likedMany': await likedMany(m); break;
+      case 'create': await createPlaylist(m); break;
+      case 'rename': await renamePlaylist(m); break;
+      case 'reorder': await reorderPlaylist(m); break;
+      case 'recent': await loadRecent(); break;
+      case 'album': await loadAlbum(m); break;
+      case 'artist': await loadArtist(m); break;
       case 'liked': await askFor(m); break;
       case 'play': {
         // With shuffle, the app gives a random song to start on: Spotify itself always starts with
@@ -625,7 +791,7 @@ async function loadImage({ key, url, size }) {
   } catch (e) { send({ t: 'image', key, size: 0, px: '' }); }
 }
 
-window.chrome.webview.addEventListener('message', e => cmd(e.data));
+window.chrome.webview.addEventListener('message', e => cmd(typeof e.data === 'string' ? JSON.parse(e.data) : e.data));
 send({ t: 'loaded' });
 </script>
 </body></html>

@@ -2,6 +2,21 @@
 
 What changed in each version of Aux, newest first.
 
+## [0.9.0] - 2026-12-27
+
+### Added
+
+- Create a playlist with **+** on the Playlists heading. Rename a playlist you own by clicking its name. Drag a song in a playlist you own to change its order.
+- Drag a pinned playlist to change its place under Liked Songs. The order stays after Aux restarts.
+- A heart on a song row likes or unlikes that song.
+- **Recently played**, under Liked Songs, lists the songs Spotify played last. Click one to play it. If you signed in before Aux had this, your browser asks once.
+- Search also finds albums and artists. Open an album to play its songs, or an artist to see their albums.
+
+### Changed
+
+- Likes, unlikes, and removals use Spotify's current library calls. The earlier calls are still used if those are missing.
+- README pictures show the 0.9.0 panel, including Version 0.9.0.
+
 ## [0.8.0] - 2026-12-27
 
 This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of this fork update from

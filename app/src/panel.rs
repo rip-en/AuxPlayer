@@ -128,6 +128,26 @@ pub enum Act {
     Pick(usize),
     /// Like or unlike the song playing.
     Like,
+    /// Like or unlike the song in this row.
+    LikeTrack(usize),
+    /// Like or unlike a song found in one of the user's playlists.
+    LikeOwn(usize),
+    /// Like or unlike a song in the queue.
+    LikeQueue(usize),
+    /// Make a new playlist.
+    NewPlaylist,
+    /// Rename the playlist open.
+    Rename,
+    /// The box a playlist name is typed in.
+    NameBox,
+    /// Open recently played songs.
+    Recent,
+    /// An album a search found.
+    AlbumHit(usize),
+    /// An artist a search found.
+    ArtistHit(usize),
+    /// An album on the artist open.
+    ArtistAlbum(usize),
     /// Remove the song in this row from the open playlist.
     Remove(usize),
     Back,
@@ -181,7 +201,7 @@ impl Act {
 
     /// A list row: the arrow keys move between these.
     fn row(self) -> bool {
-        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_) | Act::Player(_) | Act::Pick(_) | Act::Aux | Act::QueueItem(_))
+        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_) | Act::Player(_) | Act::Pick(_) | Act::Aux | Act::QueueItem(_) | Act::Recent | Act::AlbumHit(_) | Act::ArtistHit(_) | Act::ArtistAlbum(_))
     }
 
     /// The control's id for screen readers (MSAA child id): stable while the list changes.
@@ -239,6 +259,16 @@ impl Act {
             Act::Aux => 34,
             Act::Playlists => 35,
             Act::Queue => 36,
+            Act::LikeTrack(i) => 930_000 + i as i32,
+            Act::LikeOwn(i) => 940_000 + i as i32,
+            Act::LikeQueue(i) => 950_000 + i as i32,
+            Act::NewPlaylist => 37,
+            Act::Rename => 38,
+            Act::NameBox => 39,
+            Act::Recent => 40,
+            Act::AlbumHit(i) => 960_000 + i as i32,
+            Act::ArtistHit(i) => 970_000 + i as i32,
+            Act::ArtistAlbum(i) => 980_000 + i as i32,
             // Not one of the controls: the flyout itself.
             Act::ScrollBar => 0,
         }
@@ -432,6 +462,16 @@ pub struct Found {
     pub album: String,
 }
 
+/// An album or artist a search found.
+#[derive(Clone, Debug, Default)]
+pub struct Hit {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub artists: String,
+    pub img: String,
+}
+
 /// A song in one of the user's own playlists: the playlist's id and the song's place in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Own {
@@ -457,6 +497,8 @@ pub struct Search {
     pub number: u32,
     pub loading: bool,
     pub found: Vec<Found>,
+    pub albums: Vec<Hit>,
+    pub artists: Vec<Hit>,
     pub msg: Option<String>,
     /// What the user's own playlists were looked through for, the songs that have it, and whether
     /// all of them show.
@@ -493,6 +535,8 @@ impl Search {
         self.own.clear();
         self.all = false;
         self.found.clear();
+        self.albums.clear();
+        self.artists.clear();
     }
 
     /// Drops the text too.
@@ -505,7 +549,7 @@ impl Search {
         if self.msg.is_some() {
             return self.msg.clone();
         }
-        (!self.asked.is_empty() && !self.loading && self.found.is_empty()).then(|| NO_SONGS.to_string())
+        (!self.asked.is_empty() && !self.loading && self.found.is_empty() && self.albums.is_empty() && self.artists.is_empty()).then(|| NO_SONGS.to_string())
     }
 
     /// How many of the user's own songs show.
@@ -520,10 +564,18 @@ impl Search {
         let line = own + self.own_rows() as f32 * SONG_ROW;
         (own, line, line + HEAD_ROW)
     }
+
+    /// Where albums and artists start, after Spotify's songs.
+    fn more_parts(&self) -> (f32, f32) {
+        let songs = self.parts().2 + (self.found.len() as f32 * SONG_ROW).max(if self.found.is_empty() && self.note().is_some() { 56.0 } else { 0.0 });
+        let albums = songs + if self.albums.is_empty() { 0.0 } else { HEAD_ROW };
+        let artists = albums + self.albums.len() as f32 * SONG_ROW + if self.artists.is_empty() { 0.0 } else { HEAD_ROW };
+        (albums, artists)
+    }
 }
 
 /// What the search says before anything is typed.
-const SEARCH_HINT: &str = "Songs in your playlists, then any song on Spotify.";
+const SEARCH_HINT: &str = "Songs in your playlists, then songs, albums and artists on Spotify.";
 const SEARCH_THIS: &str = "Search this playlist";
 const SEARCHING: &str = "Searching";
 const NO_SONGS: &str = "No songs found.";
@@ -601,6 +653,14 @@ pub enum View {
     Pick,
     /// Songs Spotify will play next.
     Queue,
+    /// Naming a new playlist, or renaming the one open.
+    Name,
+    /// Songs played lately.
+    Recent,
+    /// Songs of an album opened from search.
+    Album,
+    /// Albums of an artist opened from search.
+    Artist,
 }
 
 /// The choices in Settings, as last read or set.
@@ -639,6 +699,22 @@ pub struct Ui {
     pub pick_from: View,
     /// Whether the song playing is in Liked Songs; None until Spotify says.
     pub liked: Option<bool>,
+    /// Songs known to be in Liked Songs, for the hearts on rows.
+    pub liked_uris: HashSet<String>,
+    /// The name being typed for a new playlist or a rename.
+    pub name: Field,
+    /// The playlist a rename is for; none when making a new one.
+    pub renaming: Option<String>,
+    /// Where the name screen was opened from.
+    pub name_from: View,
+    /// Recently played songs.
+    pub recent: Tracks,
+    /// The album or artist list open from search.
+    pub opened: Hit,
+    pub opened_songs: Tracks,
+    pub opened_albums: Vec<Hit>,
+    /// A song or pin being dragged: the row it started on, and where the pointer is.
+    pub row_drag: Option<(Act, f32)>,
     /// What the controlled Windows player can do. All true for Aux's own Spotify player.
     pub can: Can,
     /// The account's Spotify plan as Spotify names it ("premium", "free"), once known.
@@ -724,6 +800,15 @@ impl Ui {
             adding_song: None,
             pick_from: View::Main,
             liked: None,
+            liked_uris: HashSet::new(),
+            name: Field::default(),
+            renaming: None,
+            name_from: View::Main,
+            recent: Tracks::default(),
+            opened: Hit::default(),
+            opened_songs: Tracks::default(),
+            opened_albums: Vec::new(),
+            row_drag: None,
             can: Can::all(),
             plan: String::new(),
             tracks: HashMap::new(),
@@ -816,6 +901,22 @@ impl Ui {
     /// Where the Spotify playlists start on the main list.
     fn lists_top(&self) -> f32 {
         INSET + self.players_block() + self.playlists_heading()
+    }
+
+    /// Recently played sits under Liked Songs when that row is there.
+    fn recent_under_liked(&self) -> bool {
+        self.playlist(0).is_some_and(|p| is_liked(&p.uri))
+    }
+
+    /// Where playlist `i` is drawn on the main list.
+    fn playlist_y(&self, i: usize) -> f32 {
+        let shift = if self.recent_under_liked() && i == 0 { 0.0 } else { ROW };
+        self.lists_top() + shift + i as f32 * ROW
+    }
+
+    /// Where the Recently played row is drawn.
+    fn recent_y(&self) -> f32 {
+        if self.recent_under_liked() { self.lists_top() + ROW } else { self.lists_top() }
     }
 
     /// Playlists and Queue, once signed in.
@@ -934,19 +1035,36 @@ impl Ui {
     fn rows(&self) -> Vec<Act> {
         let playable = |t: &Track| !t.uri.is_empty();
         match self.view {
-            View::Main => self.back_to_aux().then_some(Act::Aux).into_iter()
-                .chain((0..self.player_count()).map(Act::Player))
-                .chain((0..self.playlists.as_ref().map_or(0, |l| l.len())).map(Act::Playlist))
-                .collect(),
+            View::Main => {
+                let n = self.playlists.as_ref().map_or(0, |l| l.len());
+                let lists = if self.recent_under_liked() && n > 0 {
+                    std::iter::once(Act::Playlist(0)).chain(std::iter::once(Act::Recent)).chain((1..n).map(Act::Playlist)).collect::<Vec<_>>()
+                } else if self.signed_in() || self.remembered {
+                    std::iter::once(Act::Recent).chain((0..n).map(Act::Playlist)).collect()
+                } else {
+                    (0..n).map(Act::Playlist).collect()
+                };
+                self.back_to_aux().then_some(Act::Aux).into_iter()
+                    .chain((0..self.player_count()).map(Act::Player))
+                    .chain(lists)
+                    .collect()
+            }
             View::Queue => (0..self.queue.items.len()).filter(|&j| !self.queue.items[j].uri.is_empty()).map(Act::QueueItem).collect(),
             View::Pick => (0..self.pick_lists().len()).map(Act::Pick).collect(),
             View::Playlist(_) => (0..self.song_rows()).map(|r| self.song_at(r)).filter(|&j| self.song(j).is_some_and(|s| playable(s.0))).map(Act::Track).collect(),
             View::Search => {
                 let s = &self.search;
                 let found = s.found.iter().enumerate().filter(|(_, f)| playable(&f.track));
-                (0..s.own_rows()).map(Act::Own).chain(found.map(|(j, _)| Act::Track(j))).collect()
+                (0..s.own_rows()).map(Act::Own)
+                    .chain(found.map(|(j, _)| Act::Track(j)))
+                    .chain((0..s.albums.len()).map(Act::AlbumHit))
+                    .chain((0..s.artists.len()).map(Act::ArtistHit))
+                    .collect()
             }
-            View::Settings | View::Shortcuts => Vec::new(),
+            View::Recent => (0..self.recent.items.len()).filter(|&j| playable(&self.recent.items[j])).map(Act::Track).collect(),
+            View::Album => (0..self.opened_songs.items.len()).filter(|&j| playable(&self.opened_songs.items[j])).map(Act::Track).collect(),
+            View::Artist => (0..self.opened_albums.len()).map(Act::ArtistAlbum).collect(),
+            View::Settings | View::Shortcuts | View::Name => Vec::new(),
         }
     }
 
@@ -956,11 +1074,16 @@ impl Ui {
         match (a, self.view) {
             (Act::Aux, _) => Some((INSET + HEAD_ROW, SONG_ROW)),
             (Act::Player(i), _) => Some((INSET + HEAD_ROW + (i + usize::from(self.back_to_aux())) as f32 * SONG_ROW, SONG_ROW)),
-            (Act::Playlist(i), _) => Some((self.lists_top() + i as f32 * ROW, ROW)),
+            (Act::Playlist(i), _) => Some((self.playlist_y(i), ROW)),
             (Act::QueueItem(j), _) => Some((INSET + HEAD_ROW + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Pick(i), _) => Some((INSET + i as f32 * ROW, ROW)),
             (Act::Own(j), _) => Some((self.search.parts().0 + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Track(j), View::Search) => Some((self.search.parts().2 + j as f32 * SONG_ROW, SONG_ROW)),
+            (Act::AlbumHit(j), _) => Some((self.search.more_parts().0 + j as f32 * SONG_ROW, SONG_ROW)),
+            (Act::ArtistHit(j), _) => Some((self.search.more_parts().1 + j as f32 * SONG_ROW, SONG_ROW)),
+            (Act::Recent, _) => Some((self.recent_y(), ROW)),
+            (Act::ArtistAlbum(j), _) => Some(nth(j)),
+            (Act::Track(j), View::Recent | View::Album) => Some(nth(j)),
             (Act::Track(j), _) if self.sifted() => self.search.hits.iter().position(|&h| h == j).map(nth),
             (Act::Track(j), _) => Some(nth(j)),
             _ => None,
@@ -990,9 +1113,41 @@ impl Ui {
         self.view == View::Search || self.sifting
     }
 
-    /// Whether typing goes to the search box.
+    /// Whether typing goes to the search box, or to a playlist name.
     pub fn editing(&self) -> bool {
-        self.box_open() && self.focus == Some(Act::SearchBox)
+        (self.box_open() && self.focus == Some(Act::SearchBox)) || (self.view == View::Name && self.focus == Some(Act::NameBox))
+    }
+
+    /// Whether this song is known to be in Liked Songs.
+    pub fn song_liked(&self, uri: &str) -> bool {
+        self.liked_uris.contains(uri) || (self.now.uri == uri && self.liked == Some(true))
+    }
+
+    /// Whether the playlist open can have its songs dragged into a new order.
+    pub fn can_reorder(&self) -> bool {
+        match self.view {
+            View::Playlist(i) if !self.sifted() => self.playlist(i).is_some_and(|p| p.own && !is_liked(&p.uri)),
+            _ => false,
+        }
+    }
+
+    /// The song or pin under `y` in the list, for a drag.
+    pub fn drop_row(&self, y: f32) -> Option<Act> {
+        let at = y + self.scroll - self.list_top;
+        match self.view {
+            View::Playlist(_) if self.can_reorder() => {
+                let j = ((at - INSET) / SONG_ROW).floor() as i32;
+                (j >= 0 && (j as usize) < self.song_rows()).then_some(Act::Track(self.song_at(j as usize)))
+            }
+            View::Main => {
+                let n = self.playlists.as_ref().map_or(0, |l| l.len());
+                (0..n).find(|&i| {
+                    let top = self.playlist_y(i);
+                    at >= top && at < top + ROW && self.playlist(i).is_some_and(|p| self.is_pinned(&p.id))
+                }).map(Act::Playlist)
+            }
+            _ => None,
+        }
     }
 
     /// Down from the search box: the first song found.
@@ -1018,8 +1173,12 @@ impl Ui {
 
     /// The songs of the playlist open.
     fn open_songs(&self) -> &[Track] {
-        let View::Playlist(i) = self.view else { return &[] };
-        self.playlist(i).and_then(|p| self.tracks.get(&p.id)).map_or(&[], |t| &t.items)
+        match self.view {
+            View::Playlist(i) => self.playlist(i).and_then(|p| self.tracks.get(&p.id)).map_or(&[], |t| &t.items),
+            View::Recent => &self.recent.items,
+            View::Album => &self.opened_songs.items,
+            _ => &[],
+        }
     }
 
     /// How many songs of the playlist open show, and the song in the `row`th place shown.
@@ -1054,7 +1213,7 @@ impl Ui {
             && match self.view {
                 View::Main | View::Search => true,
                 View::Playlist(_) => !self.open_songs().is_empty(),
-                View::Settings | View::Shortcuts | View::Pick | View::Queue => false,
+                View::Settings | View::Shortcuts | View::Pick | View::Queue | View::Name | View::Recent | View::Album | View::Artist => false,
             }
     }
 
@@ -1188,6 +1347,14 @@ impl Ui {
                 let tr = &self.search.found.get(j)?.track;
                 Some((tr, now.active && !tr.uri.is_empty() && (tr.uri == now.uri || tr.uri == now.from)))
             }
+            View::Recent => {
+                let tr = self.recent.items.get(j)?;
+                Some((tr, now.active && !tr.uri.is_empty() && tr.uri == now.uri))
+            }
+            View::Album => {
+                let tr = self.opened_songs.items.get(j)?;
+                Some((tr, now.active && !tr.uri.is_empty() && tr.uri == now.uri))
+            }
             _ => None,
         }
     }
@@ -1244,6 +1411,37 @@ impl Ui {
             Act::AddSong => (format!("Add to {}", self.add_to().map_or("playlist", |p| &p.name)), Button, None),
             Act::AddNow => (s("Add to a playlist"), Button, None),
             Act::Like => (s(if self.liked == Some(true) { "Unlike" } else { "Like" }), Toggle(self.liked == Some(true)), None),
+            Act::LikeTrack(j) => {
+                let Some((tr, _)) = self.song(j) else { return (s("Like"), Button, None) };
+                let on = self.song_liked(&tr.uri);
+                (format!("{} {}", if on { "Unlike" } else { "Like" }, tr.name), Toggle(on), None)
+            }
+            Act::LikeOwn(j) => {
+                let Some((_, tr)) = self.search.own.get(j).and_then(|o| self.own_song(o)) else { return (s("Like"), Button, None) };
+                let on = self.song_liked(&tr.uri);
+                (format!("{} {}", if on { "Unlike" } else { "Like" }, tr.name), Toggle(on), None)
+            }
+            Act::LikeQueue(j) => {
+                let Some(tr) = self.queue.items.get(j) else { return (s("Like"), Button, None) };
+                let on = self.song_liked(&tr.uri);
+                (format!("{} {}", if on { "Unlike" } else { "Like" }, tr.name), Toggle(on), None)
+            }
+            Act::NewPlaylist => (s("New playlist"), Button, None),
+            Act::Rename => (s("Rename playlist"), Button, None),
+            Act::NameBox => (s("Playlist name"), Text, Some(self.name.text())),
+            Act::Recent => (s("Recently played"), Button, None),
+            Act::AlbumHit(j) => {
+                let Some(h) = self.search.albums.get(j) else { return (s("Album"), Button, None) };
+                (h.name.clone(), Button, None)
+            }
+            Act::ArtistHit(j) => {
+                let Some(h) = self.search.artists.get(j) else { return (s("Artist"), Button, None) };
+                (h.name.clone(), Button, None)
+            }
+            Act::ArtistAlbum(j) => {
+                let Some(h) = self.opened_albums.get(j) else { return (s("Album"), Button, None) };
+                (h.name.clone(), Button, None)
+            }
             Act::Pin(i) => {
                 let Some(pl) = self.playlist(i) else { return (s("Pin"), Button, None) };
                 (format!("{} {}", if self.is_pinned(&pl.id) { "Unpin" } else { "Pin" }, pl.name), Toggle(self.is_pinned(&pl.id)), None)
@@ -1368,6 +1566,10 @@ impl Ui {
             View::Playlist(_) => "Aux playlist",
             View::Search => "Aux search",
             View::Queue => "Aux queue",
+            View::Name => "Playlist name",
+            View::Recent => "Recently played",
+            View::Album => "Aux album",
+            View::Artist => "Aux artist",
             View::Main => "Aux",
         }
     }
@@ -1528,8 +1730,9 @@ impl Ui {
         match self.view {
             View::Main => {
                 let lists = self.playlists.as_ref().map_or(0.0, |p| p.len() as f32 * ROW);
+                let recent = if self.signed_in() || self.remembered { ROW } else { 0.0 };
                 let sign = if !self.signed_in() && !self.remembered { ROW } else { 0.0 };
-                self.players_block() + self.playlists_heading() + lists + sign + INSET * 2.0
+                self.players_block() + self.playlists_heading() + recent + lists + sign + INSET * 2.0
             }
             View::Pick => self.pick_lists().len() as f32 * ROW + INSET * 2.0,
             View::Playlist(_) if self.sifted() && self.search.hits.is_empty() => 0.0,
@@ -1538,8 +1741,14 @@ impl Ui {
             View::Queue => HEAD_ROW + self.queue.items.len() as f32 * SONG_ROW + INSET * 2.0,
             View::Search if self.search.looked.is_empty() => 0.0,
             // With nothing of Spotify's yet, room for the note.
-            View::Search => self.search.parts().2 + (self.search.found.len() as f32 * SONG_ROW).max(56.0) + INSET,
-            View::Settings | View::Shortcuts => 0.0,
+            View::Search => {
+                let (_, artists) = self.search.more_parts();
+                artists + self.search.artists.len() as f32 * SONG_ROW + INSET
+            }
+            View::Recent => self.recent.items.len() as f32 * SONG_ROW + INSET * 2.0,
+            View::Album => self.opened_songs.items.len() as f32 * SONG_ROW + INSET * 2.0,
+            View::Artist => self.opened_albums.len() as f32 * SONG_ROW + INSET * 2.0,
+            View::Settings | View::Shortcuts | View::Name => 0.0,
         }
     }
 
@@ -1712,6 +1921,11 @@ impl Ui {
         let top = HEADER + 1.0;
         let bottom = self.viewport;
         match self.view {
+            View::Name => {
+                self.header_back(p, t, if self.renaming.is_some() { "Rename" } else { "New playlist" });
+                self.header_line(p, t);
+                self.name_screen(p, t, top);
+            }
             View::Settings => {
                 self.header_back(p, t, "Settings");
                 self.header_line(p, t);
@@ -1740,6 +1954,15 @@ impl Ui {
                     View::Playlist(i) if !self.sifting => self.header_songs(p, t, i),
                     View::Playlist(_) => self.header_search(p, t),
                     View::Search => self.header_search(p, t),
+                    View::Recent => self.header_back(p, t, "Recently played"),
+                    View::Album | View::Artist => {
+                        let title = if self.opened.name.is_empty() {
+                            if view == View::Album { "Album".to_string() } else { "Artist".to_string() }
+                        } else {
+                            self.opened.name.clone()
+                        };
+                        self.header_back(p, t, &title);
+                    }
                     _ => self.header_main(p, t, if view == View::Queue { "Queue" } else if self.signed_in() || self.remembered { "Playlists" } else { "Other players" }, true),
                 }
                 self.header_line(p, t);
@@ -1755,6 +1978,9 @@ impl Ui {
                     View::Playlist(i) => self.songs(p, t, i, list_top, dock),
                     View::Search => self.found(p, t, list_top, dock),
                     View::Queue => self.queue_list(p, t, list_top, dock),
+                    View::Recent => self.song_list(p, t, list_top, dock, self.recent.loading, self.recent.msg.clone()),
+                    View::Album => self.song_list(p, t, list_top, dock, self.opened_songs.loading, self.opened_songs.msg.clone()),
+                    View::Artist => self.album_list(p, t, list_top, dock),
                     _ => self.list(p, t, list_top, dock),
                 }
                 self.dock(p, t, dock, now);
@@ -1839,6 +2065,11 @@ impl Ui {
             first = rect(gear.left - CTRL, gear.top, CTRL, CTRL);
             self.button(p, t, first, Act::Search, true);
             p.icon(Icon::Search, first.left + CTRL / 2.0, HEADER / 2.0, ICON, if self.hot(Act::Search) { t.text } else { t.muted });
+            if title == "Playlists" {
+                first = rect(first.left - CTRL, first.top, CTRL, CTRL);
+                self.button(p, t, first, Act::NewPlaylist, true);
+                p.icon(Icon::Plus, first.left + CTRL / 2.0, HEADER / 2.0, ICON, if self.hot(Act::NewPlaylist) { t.text } else { t.muted });
+            }
         }
         self.button(p, t, gear, Act::Settings, true);
         p.icon(Icon::Sliders, ROW_END - ICON / 2.0, HEADER / 2.0, ICON, if self.hot(Act::Settings) { t.text } else { t.muted });
@@ -1899,6 +2130,28 @@ impl Ui {
         self.caret_at = editing.then_some((x + caret, y + 6.0));
     }
 
+    /// The name field for a new playlist or a rename. Enter saves; Esc goes back.
+    fn name_screen(&mut self, p: &Paint, t: &Theme, top: f32) {
+        let y = top + INSET;
+        let r = rect(EDGE, y, WIDTH - EDGE * 2.0, BOX_H);
+        p.fill(r, R_CTRL, t.track, t.solid);
+        self.add(r, Act::NameBox);
+        let editing = self.editing();
+        if self.name.is_empty() {
+            p.text("Playlist name", Font::Body, rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, BOX_H), t.muted, Align::Left, true);
+        }
+        let Some(line) = p.g.line(self.name.units(), Font::Body, BOX_H) else { return };
+        let caret = line.x(self.name.caret());
+        p.clip(rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, BOX_H));
+        p.line(&line, TEXT_X, y, t.text);
+        if editing && self.search.caret {
+            p.fill(rect(self.on_pixel(TEXT_X + caret), y + 6.0, 1.0, BOX_H - 12.0), 0.0, t.text, 1.0);
+        }
+        p.unclip();
+        self.caret_at = editing.then_some((TEXT_X + caret, y + 6.0));
+        p.text("Enter saves. Esc cancels.", Font::Small, rect(EDGE, y + BOX_H + 12.0, WIDTH - EDGE * 2.0, 20.0), t.muted, Align::Left, true);
+    }
+
     fn on_pixel(&self, x: f32) -> f32 {
         (x * self.scale).round() / self.scale
     }
@@ -1916,7 +2169,11 @@ impl Ui {
             self.button(p, t, first, Act::Search, true);
             p.icon(Icon::Search, first.left + CTRL / 2.0, cy, ICON, if self.hot(Act::Search) { t.text } else { t.muted });
         }
+        let own = self.playlist(i).is_some_and(|pl| pl.own && !is_liked(&pl.uri));
         p.text(&name, Font::Strong, rect(TEXT_X, 0.0, first.left - 8.0 - TEXT_X, HEADER), t.text, Align::Left, true);
+        if own {
+            self.add(rect(TEXT_X, 0.0, first.left - 8.0 - TEXT_X, HEADER), Act::Rename);
+        }
         self.button(p, t, play, Act::PlayAll, true);
         p.icon(Icon::Play, play.left + CTRL / 2.0, cy, ICON, t.text);
         self.button(p, t, shuffle, Act::ShuffleAll, true);
@@ -1999,7 +2256,7 @@ impl Ui {
             return;
         }
         if n == Some(0) && self.player_count() == 0 {
-            self.note(p, t, "No playlists yet. Make one in Spotify.", top);
+            self.note(p, t, "No playlists yet. Make one with +.", top);
             return;
         }
         let clip = rect(0.0, top, WIDTH, self.list_height);
@@ -2060,7 +2317,7 @@ impl Ui {
         if let Some(n) = n {
             for i in 0..n {
                 let Some(pl) = self.playlist(i).cloned() else { break };
-                let y = from + lists_top + i as f32 * ROW;
+                let y = from + self.playlist_y(i);
                 if y + ROW < clip.top || y > clip.bottom {
                     continue;
                 }
@@ -2102,11 +2359,23 @@ impl Ui {
                     p.icon(Icon::Pin, pin.left + CTRL / 2.0, y + ROW / 2.0, 14.0, ink);
                 }
             }
+            if signed {
+                let y = from + self.recent_y();
+                if y + ROW >= clip.top && y <= clip.bottom {
+                    let row = rect(INSET, y, WIDTH - INSET * 2.0, ROW);
+                    self.wash(p, t, row, Act::Recent);
+                    let cover = rect(EDGE, y + (ROW - SLOT) / 2.0, SLOT, SLOT);
+                    p.fill(cover, R_SMALL, t.track, t.solid);
+                    p.icon(Icon::Note, cover.left + SLOT / 2.0, y + ROW / 2.0, 14.0, t.faint);
+                    p.text("Recently played", Font::Body, rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, ROW), t.text, Align::Left, true);
+                    self.add(clip_rect(row, clip), Act::Recent);
+                }
+            }
         } else if signed && self.player_count() > 0 {
             self.skeleton(p, t, top + lists_top, bottom, false, true);
         }
         if !signed {
-            let y = from + lists_top + n.unwrap_or(0) as f32 * ROW;
+            let y = from + lists_top + ROW + n.unwrap_or(0) as f32 * ROW;
             let row = rect(INSET, y, WIDTH - INSET * 2.0, ROW);
             self.wash(p, t, row, Act::SignIn);
             p.text("Sign in to Spotify", Font::Body, rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, ROW), t.text, Align::Left, true);
@@ -2125,7 +2394,7 @@ impl Ui {
         self.keep_in_range();
         let lists = self.pick_lists();
         if lists.is_empty() {
-            self.note(p, t, "Make a playlist in Spotify, then add songs to it here.", top);
+            self.note(p, t, "No playlists yet. Make one with +.", top);
             return;
         }
         let clip = rect(0.0, top, WIDTH, self.list_height);
@@ -2210,7 +2479,7 @@ impl Ui {
             } else {
                 p.text(&(j + 1).to_string(), Font::Small, rect(EDGE - 6.0, y, SLOT + 12.0, SONG_ROW), t.faint, Align::Center, true);
             }
-            let extra = self.song_actions(p, t, clip, y, playable, Act::AddTrack(j), (pl.own || liked).then_some(Act::Remove(j)), Some(Act::QueueTrack(j)));
+            let extra = self.song_actions(p, t, clip, y, playable, Act::AddTrack(j), (pl.own || liked).then_some(Act::Remove(j)), Some(Act::QueueTrack(j)), Some(Act::LikeTrack(j)), &tr.uri);
             Self::song_text(p, t, &tr, &tr.artists, y, false, extra);
             if playable && row.bottom > clip.top && row.top < clip.bottom {
                 self.add(clip_rect(row, clip), Act::Track(j));
@@ -2277,6 +2546,74 @@ impl Ui {
             let y = from + found + j as f32 * SONG_ROW;
             let Some((tr, current)) = self.song(j).map(|(tr, c)| (tr.clone(), c)) else { break };
             self.found_row(p, t, clip, y, Act::Track(j), &tr, &tr.artists, &tr.img, current);
+        }
+        let (albums, artists) = self.search.more_parts();
+        if !self.search.albums.is_empty() {
+            Self::group_line(p, t, from + albums - HEAD_ROW, "Albums");
+        }
+        for j in 0..self.search.albums.len() {
+            let y = from + albums + j as f32 * SONG_ROW;
+            let Some(hit) = self.search.albums.get(j).cloned() else { break };
+            let tr = Track { name: hit.name.clone(), artists: hit.artists.clone(), uri: hit.uri.clone(), img: hit.img.clone(), ..Default::default() };
+            self.found_row(p, t, clip, y, Act::AlbumHit(j), &tr, &hit.artists, &hit.img, false);
+        }
+        if !self.search.artists.is_empty() {
+            Self::group_line(p, t, from + artists - HEAD_ROW, "Artists");
+        }
+        for j in 0..self.search.artists.len() {
+            let y = from + artists + j as f32 * SONG_ROW;
+            let Some(hit) = self.search.artists.get(j).cloned() else { break };
+            let tr = Track { name: hit.name.clone(), uri: hit.uri.clone(), img: hit.img.clone(), ..Default::default() };
+            self.found_row(p, t, clip, y, Act::ArtistHit(j), &tr, "Artist", &hit.img, false);
+        }
+        p.unclip_soft(soft);
+        self.scrollbar(p, t);
+    }
+
+    /// Recently played, or an album's songs.
+    fn song_list(&mut self, p: &Paint, t: &Theme, top: f32, bottom: f32, loading: bool, msg: Option<String>) {
+        self.list_top = top;
+        self.list_height = (bottom - top).max(0.0);
+        self.keep_in_range();
+        if loading && self.open_songs().is_empty() {
+            self.skeleton(p, t, top, bottom, true, true);
+            return;
+        }
+        if let Some(msg) = msg {
+            self.note(p, t, &msg, top);
+            return;
+        }
+        if self.open_songs().is_empty() {
+            self.note(p, t, if self.view == View::Recent { "Nothing played lately." } else { "This album has no songs." }, top);
+            return;
+        }
+        let clip = rect(0.0, top, WIDTH, self.list_height);
+        let soft = self.clip_list(p, clip);
+        for j in 0..self.open_songs().len() {
+            let y = top + INSET + j as f32 * SONG_ROW - self.scroll;
+            let Some((tr, current)) = self.song(j).map(|(tr, c)| (tr.clone(), c)) else { break };
+            self.found_row(p, t, clip, y, Act::Track(j), &tr, &tr.artists, &tr.img, current);
+        }
+        p.unclip_soft(soft);
+        self.scrollbar(p, t);
+    }
+
+    /// Albums of the artist open.
+    fn album_list(&mut self, p: &Paint, t: &Theme, top: f32, bottom: f32) {
+        self.list_top = top;
+        self.list_height = (bottom - top).max(0.0);
+        self.keep_in_range();
+        if self.opened_albums.is_empty() {
+            self.note(p, t, self.opened_songs.msg.clone().as_deref().unwrap_or("No albums to show."), top);
+            return;
+        }
+        let clip = rect(0.0, top, WIDTH, self.list_height);
+        let soft = self.clip_list(p, clip);
+        for j in 0..self.opened_albums.len() {
+            let y = top + INSET + j as f32 * SONG_ROW - self.scroll;
+            let Some(hit) = self.opened_albums.get(j).cloned() else { break };
+            let tr = Track { name: hit.name.clone(), artists: hit.artists.clone(), uri: hit.uri.clone(), img: hit.img.clone(), ..Default::default() };
+            self.found_row(p, t, clip, y, Act::ArtistAlbum(j), &tr, &hit.artists, &hit.img, false);
         }
         p.unclip_soft(soft);
         self.scrollbar(p, t);
@@ -2388,7 +2725,19 @@ impl Ui {
             Act::Own(j) => Some(Act::QueueOwn(j)),
             _ => None,
         };
-        let extra = add.map(|act| self.song_actions(p, t, clip, y, playable, act, None, queue)).unwrap_or(0.0);
+        let like = match a {
+            Act::Track(j) => Some(Act::LikeTrack(j)),
+            Act::Own(j) => Some(Act::LikeOwn(j)),
+            Act::QueueItem(j) => Some(Act::LikeQueue(j)),
+            _ => None,
+        };
+        let extra = if let Some(act) = add {
+            self.song_actions(p, t, clip, y, playable, act, None, queue, like, &tr.uri)
+        } else if let Some(heart) = like {
+            self.heart_only(p, t, clip, y, playable, heart, &tr.uri)
+        } else {
+            0.0
+        };
         Self::song_text(p, t, tr, under, y, current, extra);
         if playable {
             self.add(clip_rect(row, clip), a);
@@ -2398,7 +2747,7 @@ impl Ui {
     /// The + (and, on a playlist of the user's, remove) at the right of a song row. Returns the
     /// width they take from the song's text.
     #[allow(clippy::too_many_arguments)]
-    fn song_actions(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, add: Act, remove: Option<Act>, queue: Option<Act>) -> f32 {
+    fn song_actions(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, add: Act, remove: Option<Act>, queue: Option<Act>, like: Option<Act>, uri: &str) -> f32 {
         if !playable {
             return 0.0;
         }
@@ -2426,7 +2775,27 @@ impl Ui {
                 p.icon(Icon::Queue, r.left + CTRL / 2.0, cy, ICON, if self.hot(act) { t.text } else { t.muted });
             }
         }
+        if let Some(act) = like {
+            used += self.heart(p, t, clip, y, used, act, uri);
+        }
         used
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn heart_only(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, act: Act, uri: &str) -> f32 {
+        if !playable { 0.0 } else { self.heart(p, t, clip, y, 0.0, act, uri) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn heart(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, used: f32, act: Act, uri: &str) -> f32 {
+        let cy = y + SONG_ROW / 2.0;
+        let r = icon_box(WIDTH - INSET - 8.0 - ICON / 2.0 - used, cy);
+        if r.bottom > clip.top && r.top < clip.bottom {
+            self.button(p, t, r, act, true);
+            let on = self.song_liked(uri);
+            p.icon(Icon::Heart, r.left + CTRL / 2.0, cy, ICON, if on { t.accent_text } else if self.hot(act) { t.text } else { t.muted });
+        }
+        CTRL
     }
 
     /// Clips to the list: on glass it fades out at both ends instead of being cut off.

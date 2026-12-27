@@ -19,7 +19,7 @@ use windows_numerics::Matrix3x2;
 use crate::band;
 use crate::gfx::{self, Gfx, Paint, Rgb, Theme};
 use crate::glass::Sheet;
-use crate::panel::{Flags, Found, Img, Playing, Player, Playlist, Status, Track, Tracks, Ui, View, Act};
+use crate::panel::{Flags, Found, Hit, Img, Playing, Player, Playlist, Status, Track, Tracks, Ui, View, Act};
 
 thread_local! {
     static WANTED: Cell<bool> = const { Cell::new(false) };
@@ -136,6 +136,8 @@ fn sample_ui() -> Ui {
     let liked = Playlist { id: "liked".into(), uri: LIKED_URI.into(), name: "Liked Songs".into(), count: 1204, ..Default::default() };
     ui.playlists.as_mut().unwrap().insert(0, liked);
     ui.plan = String::new();
+    ui.liked = Some(true);
+    ui.liked_uris.insert("spotify:track:t2".into());
     if let Some(l) = ui.playlists.as_mut().and_then(|l| l.get_mut(6)) {
         l.img = String::new();
     }
@@ -162,6 +164,10 @@ fn searching(ui: &mut Ui, text: &str, n: usize) {
         album: String::new(),
     };
     ui.search.found = SONGS.iter().enumerate().take(n).map(song).collect();
+    if n > 0 {
+        ui.search.albums = vec![Hit { id: "meadow".into(), uri: "spotify:album:meadow".into(), name: "Meadow".into(), artists: "Ivy Lane".into(), img: "sample:list1".into() }];
+        ui.search.artists = vec![Hit { id: "band".into(), uri: "spotify:artist:band".into(), name: "Kaito Ren".into(), artists: String::new(), img: "sample:list0".into() }];
+    }
     ui.look();
 }
 

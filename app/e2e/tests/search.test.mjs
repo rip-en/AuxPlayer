@@ -461,6 +461,30 @@ test('a list still gliding from the wheel starts its results at the top', async 
 
 // ---- The scroll bar -----------------------------------------------------------------------------
 
+test('albums and artists show, and open their songs or albums', async () => {
+  const app = await open();
+  await app.type('meadow');
+  await app.waitFor('Meadow 1 by Band 2');
+  await app.wheel(-80);
+  await app.waitFor('Meadow');
+  await app.press('Meadow');
+  await app.waitFor('Meadow 2 by Band 2');
+  await app.press('Meadow 2 by Band 2');
+  await until(() => t.fake.playback?.list === 'spotify:album:al1' && t.fake.playback.index === 1, 'the album song to play');
+
+  await app.press(ID.back);
+  await app.press(ID.back);
+  await app.press('Search');
+  await app.type('band 2');
+  await app.waitFor('Meadow 1 by Band 2');
+  await app.wheel(-80);
+  await app.waitFor('Band 2');
+  await app.press('Band 2');
+  await app.waitFor('Meadow');
+  await app.press('Meadow');
+  await app.waitFor('Meadow 1 by Band 2');
+});
+
 test('the scroll bar drags and jumps, and lets go', async () => {
   t.fake.state.lib = library({ songs: i => i ? 5 : 240 });
   const app = await start({ first: 'Playlist 1, 240 songs' });

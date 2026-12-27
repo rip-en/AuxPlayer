@@ -101,7 +101,13 @@ pub fn send(json: String) {
         let mut e = e.borrow_mut();
         match (&e.webview, e.ready) {
             (Some(w), true) => unsafe {
-                let _ = w.PostWebMessageAsJson(&HSTRING::from(json));
+                // WebView2 has dropped this JSON message when it was posted as JSON, so it goes as text.
+                let sent = if json.contains("\"t\":\"reorder\"") {
+                    w.PostWebMessageAsString(&HSTRING::from(json.clone()))
+                } else {
+                    w.PostWebMessageAsJson(&HSTRING::from(json))
+                };
+                let _ = sent;
             },
             _ => e.outbox.push(json),
         }

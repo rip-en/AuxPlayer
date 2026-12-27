@@ -1,7 +1,7 @@
 // e2e: pin a playlist, add a song to another playlist, like and remove a song, and the Black theme.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ID, STATE_CHECKED, regValue, until } from '../lib/app.mjs';
+import { ID, STATE_CHECKED, VK, regValue, until } from '../lib/app.mjs';
 import { likedSongs } from '../lib/fake-spotify.mjs';
 import { suite } from '../lib/suite.mjs';
 
@@ -47,14 +47,75 @@ test('the heart likes the song playing, and remove takes a song off a playlist o
   await app.waitFor('Song 1.1 by Artist 1, playing');
   await app.waitFor('Like');
   await app.press('Like');
-  await until(() => t.fake.find('PUT', '/v1/me/tracks').length, 'Spotify to be asked to like the song');
+  await until(() => t.fake.find('PUT', '/v1/me/library').length, 'Spotify to be asked to like the song');
   await app.waitFor('Unlike');
   assert.equal(t.fake.state.liked[0]?.uri, 'spotify:track:t0x0');
 
   await app.press('Remove Song 1.2');
-  await until(() => t.fake.find('DELETE', '/v1/playlists/pl0000/tracks').length, 'Spotify to be asked to remove the song');
+  await until(() => t.fake.find('DELETE', '/v1/playlists/pl0000/items').length, 'Spotify to be asked to remove the song');
   await until(() => !t.fake.state.lib.tracks.pl0000.some(s => s.uri === 'spotify:track:t0x1'), 'the song to leave the playlist');
   assert.equal(await app.control('Song 1.2 by Artist 2'), null);
+});
+
+test('a new playlist can be made, renamed, and have its songs dragged', async () => {
+  const app = await t.start({ signedIn: true });
+  await app.press('New playlist');
+  await app.waitFor('Playlist name');
+  await app.type('Road');
+  await app.key(VK.enter);
+  await until(() => t.fake.find('POST', '/v1/me/playlists').length, 'Spotify to be asked to make the playlist');
+  await app.waitFor('Road, 0 songs');
+
+  await app.press('Playlist 1, 5 songs');
+  await app.press('Rename playlist');
+  await app.waitFor('Playlist name');
+  await app.type('Night');
+  await app.key(VK.enter);
+  await until(() => t.fake.find('PUT', '/v1/playlists/pl0000').length, 'Spotify to be asked to rename');
+  await app.press(ID.back);
+  await app.waitFor('Night, 5 songs');
+  await app.press('Night, 5 songs');
+
+  await app.waitFor('Song 1.1 by Artist 1');
+  // Song rows start under the header: drag the first onto the third.
+  await app.mouse([80, 77], [80, 120], [80, 165]);
+  await until(() => t.fake.find('PUT', '/v1/playlists/pl0000/items').some(r => r.body.includes('range_start')), 'Spotify to be asked to reorder');
+  await until(() => t.fake.state.lib.tracks.pl0000[0]?.name === 'Song 1.2', 'the first song to move down');
+});
+
+test('pinned playlists can be dragged into a saved order', async () => {
+  t.fake.state.liked = likedSongs(1);
+  const app = await t.start({ signedIn: true });
+  await app.waitFor('Liked Songs, 1 songs');
+  await app.press('Pin Playlist 1');
+  await app.press('Pin Playlist 3');
+  await until(() => regValue('Pinned') === 'pl0000,pl0002', 'both pins to be saved');
+  // Playlist 3 is the second pin, under Playlist 1. Drag it up onto Playlist 1.
+  await app.mouse([80, 227], [80, 207], [80, 187]);
+  await until(() => regValue('Pinned') === 'pl0002,pl0000', 'the pin order to change');
+});
+
+test('a heart on a song row likes that song', async () => {
+  const app = await t.start({ signedIn: true });
+  await app.press('Playlist 1, 5 songs');
+  await app.waitFor('Like Song 1.1');
+  await app.press('Like Song 1.1');
+  await until(() => t.fake.find('PUT', '/v1/me/library').length, 'Spotify to be asked to like the song');
+  await app.waitFor('Unlike Song 1.1');
+  assert.equal(t.fake.state.liked[0]?.uri, 'spotify:track:t0x0');
+});
+
+test('Recently played lists songs that were played', async () => {
+  const app = await t.start({ signedIn: true });
+  await until(() => t.fake.device, 'the player to register');
+  await app.press('Playlist 1, 5 songs');
+  await app.press('Song 1.1 by Artist 1');
+  await app.waitFor('Song 1.1 by Artist 1, playing');
+  await app.press(ID.back);
+  await app.press('Recently played');
+  await app.waitFor('Song 1.1 by Artist 1, playing');
+  await app.press('Song 1.1 by Artist 1, playing');
+  await until(() => t.fake.find('PUT', '/v1/me/player/play').some(r => r.body.includes('t0x0')), 'the recent song to play');
 });
 
 test('Black theme is saved and stays after a restart', async () => {

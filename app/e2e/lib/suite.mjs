@@ -39,6 +39,7 @@ export function suite({ browser: wantBrowser = false, taskbar = false } = {}) {
     s.after = [];
     s.afterNamesPlaylist = true;
     s.queue = [];
+    s.recent = [];
     s.browserUser = null;
     s.faults.length = 0;
     s.holds.length = 0;

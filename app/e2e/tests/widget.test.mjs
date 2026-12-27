@@ -208,9 +208,11 @@ test('dragged onto another display’s taskbar, the widget goes into it, stays t
   assert.equal(over.display, 2, 'it should be in the other taskbar');
   assert.ok(over.held, 'it lost the mouse on the way');
   assert.ok(over.path.some(([d]) => d === 1) && over.path.at(-1)[0] === 2);
-  // Near the taskbar's end the widget stops at the edge; from there on it is held where it was taken.
+  // Crossing can put the pointer on the shared edge, where the widget stops; from there on it is
+  // held where it was taken. A second display to the left of the main one meets that edge first.
   const held = over.path.filter(([d]) => d === 2).map(([, at]) => at);
-  assert.ok(held.every(at => at < 0.52) && Math.abs(held.at(-1) - 0.5) < 0.02, `the pointer slid along it: ${JSON.stringify(over.path)}`);
+  const taken = held.findIndex(at => Math.abs(at - 0.5) < 0.02);
+  assert.ok(taken >= 0 && held.slice(taken).every(at => Math.abs(at - 0.5) < 0.02), `the pointer slid along it: ${JSON.stringify(over.path)}`);
   assert.ok(Math.abs(over.left - (300 - w / 2)) <= 1, `dropped at ${300 - w / 2}, it is at ${over.left}`);
   await reachable(app, 'in the other taskbar');
   await until(() => regValue('BandDisplay'), 'the display to be saved');

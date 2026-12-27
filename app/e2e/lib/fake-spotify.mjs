@@ -87,12 +87,12 @@ export const likedSongs = n => Array.from({ length: n }, (_, j) => ({
 export const albums = (names, songs = 3) => names.map((name, i) => {
   const uri = `spotify:album:al${i}`, images = [{ url: `https://i.scdn.co/image/c${i + 4}`, width: 300, height: 300 }];
   return { uri, name, tracks: Array.from({ length: songs }, (_, j) => ({ name: `${name} ${j + 1}`, uri: `spotify:track:al${i}x${j}`,
-    duration_ms: 190_000 + j * 1000, artists: [{ name: `Band ${i + 1}` }], album: { uri, name, images } })) };
+    duration_ms: 190_000 + j * 1000, artists: [{ id: `band${i}`, uri: `spotify:artist:band${i}`, name: `Band ${i + 1}` }], album: { uri, name, images } })) };
 });
 
 /// What a sign-in from before Aux could add songs or list the liked ones allows (0.2.5 and older).
 export const OLD_SCOPE = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative';
-export const SCOPE = OLD_SCOPE + ' playlist-modify-public playlist-modify-private user-library-read user-library-modify';
+export const SCOPE = OLD_SCOPE + ' playlist-modify-public playlist-modify-private user-library-read user-library-modify user-read-recently-played';
 
 export async function startFakeSpotify({ certDir, clientId }) {
   const { key, cert, spkiHash } = certificate(certDir);
@@ -121,6 +121,8 @@ export async function startFakeSpotify({ certDir, clientId }) {
     afterNamesPlaylist: true,
     /// Songs added with Add to queue, played after the current one.
     queue: [],
+    /// Songs played, newest last, for recently played.
+    recent: [],
     authorize: 'allow',
     faults: [],
     holds: [],
@@ -210,6 +212,8 @@ export async function startFakeSpotify({ certDir, clientId }) {
 
   function startPlayback(device, list, index) {
     const tracks = songsOf(list);
+    const song = tracks?.[Math.max(0, Math.min(index, (tracks?.length || 1) - 1))];
+    if (song) s.recent.push(song);
     s.play = { device, list, index: Math.max(0, Math.min(index, tracks.length - 1)), pos: 0, at: Date.now(), paused: false,
       shuffle: s.losesShuffle-- > 0 ? false : s.play?.shuffle ?? s.pendingShuffle ?? false, repeat: s.play?.repeat ?? 'off', duration: () => current()?.duration_ms ?? 0 };
     push();
@@ -360,20 +364,48 @@ export async function startFakeSpotify({ certDir, clientId }) {
       const ids = String(q.ids || '').split(',').filter(Boolean);
       return send(res, 200, ids.map(id => s.liked.some(t => t.uri === `spotify:track:${id}` || t.uri.endsWith(`:${id}`))));
     }
+    if (req.method === 'GET' && p === 'me/library/contains') {
+      if (!scopeOf(req).includes('user-library-read')) return apiError(res, 403, 'Insufficient client scope');
+      const uris = String(q.uris || '').split(',').filter(Boolean);
+      return send(res, 200, uris.map(uri => s.liked.some(t => t.uri === uri)));
+    }
+    const likeUri = uri => {
+      if (!s.liked.some(t => t.uri === uri)) {
+        const found = Object.values(s.lib.tracks).flat().concat(s.albums.flatMap(a => a.tracks), s.after).find(t => t.uri === uri);
+        s.liked.unshift(found ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } });
+      }
+    };
+    if ((req.method === 'PUT' || req.method === 'DELETE') && p === 'me/library') {
+      if (!scopeOf(req).includes('user-library-modify')) return apiError(res, 403, 'Insufficient client scope');
+      for (const uri of String(q.uris || '').split(',').filter(Boolean)) {
+        if (req.method === 'PUT') likeUri(uri);
+        else s.liked = s.liked.filter(t => t.uri !== uri);
+      }
+      return send(res, 200, '');
+    }
     if ((req.method === 'PUT' || req.method === 'DELETE') && p === 'me/tracks') {
       if (!scopeOf(req).includes('user-library-modify')) return apiError(res, 403, 'Insufficient client scope');
       const ids = String(q.ids || '').split(',').filter(Boolean);
       for (const id of ids) {
         const uri = `spotify:track:${id}`;
-        if (req.method === 'PUT') {
-          if (!s.liked.some(t => t.uri === uri)) {
-            const found = Object.values(s.lib.tracks).flat().find(t => t.uri === uri) ?? s.after.find(t => t.uri === uri);
-            s.liked.unshift(found ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } });
-          }
-        } else {
-          s.liked = s.liked.filter(t => t.uri !== uri);
-        }
+        if (req.method === 'PUT') likeUri(uri);
+        else s.liked = s.liked.filter(t => t.uri !== uri);
       }
+      return send(res, 200, '');
+    }
+    if (req.method === 'POST' && p === 'me/playlists') {
+      if (!scopeOf(req).includes('playlist-modify-private')) return apiError(res, 403, 'Insufficient client scope');
+      const id = 'pl' + String(s.lib.lists.length).padStart(4, '0');
+      const name = json().name || 'Untitled';
+      s.lib.lists.push({ id, uri: 'spotify:playlist:' + id, name, own: true, total: 0, version: 1 });
+      s.lib.tracks[id] = [];
+      return send(res, 201, { id, uri: 'spotify:playlist:' + id, name, snapshot_id: `${id}-v1` });
+    }
+    if (req.method === 'PUT' && /^playlists\/[^/]+$/.test(p)) {
+      const list = s.lib.lists.find(l => l.id === p.slice('playlists/'.length));
+      if (!scopeOf(req).includes('playlist-modify-private')) return apiError(res, 403, 'Insufficient client scope');
+      if (!list?.own) return apiError(res, 403, 'Forbidden');
+      if (json().name) list.name = json().name;
       return send(res, 200, '');
     }
     let m = /^playlists\/([^/]+)\/(items|tracks)$/.exec(p);
@@ -397,21 +429,65 @@ export async function startFakeSpotify({ certDir, clientId }) {
       list.total = s.lib.tracks[list.id].length; list.version++;
       return send(res, 201, { snapshot_id: `${list.id}-v${list.version}` });
     }
-    if (req.method === 'DELETE' && m && m[2] === 'tracks') {
+    if (req.method === 'DELETE' && m && (m[2] === 'items' || m[2] === 'tracks')) {
       const list = s.lib.lists.find(l => l.id === m[1]);
       if (!scopeOf(req).includes('playlist-modify-private')) return apiError(res, 403, 'Insufficient client scope');
       if (!list?.own) return apiError(res, 403, 'Forbidden');
-      const drop = new Set((json().tracks || []).map(t => t.uri));
+      const drop = new Set((json().items || json().tracks || []).map(t => t.uri));
       s.lib.tracks[list.id] = s.lib.tracks[list.id].filter(t => !drop.has(t.uri));
       list.total = s.lib.tracks[list.id].length; list.version++;
       return send(res, 200, { snapshot_id: `${list.id}-v${list.version}` });
     }
+    if (req.method === 'PUT' && m && (m[2] === 'items' || m[2] === 'tracks')) {
+      const list = s.lib.lists.find(l => l.id === m[1]);
+      if (!scopeOf(req).includes('playlist-modify-private')) return apiError(res, 403, 'Insufficient client scope');
+      if (!list?.own) return apiError(res, 403, 'Forbidden');
+      const body = json();
+      const songs = s.lib.tracks[list.id];
+      const start = Number(body.range_start) || 0, len = body.range_length == null ? 1 : Number(body.range_length);
+      let before = Number(body.insert_before);
+      const moved = songs.splice(start, len);
+      if (before > start) before -= len;
+      songs.splice(Math.max(0, before), 0, ...moved);
+      list.version++;
+      return send(res, 200, { snapshot_id: `${list.id}-v${list.version}` });
+    }
+    let album = /^albums\/([^/]+)$/.exec(p);
+    if (req.method === 'GET' && album) {
+      const found = s.albums.find(a => a.uri === `spotify:album:${album[1]}` || a.uri.endsWith(':' + album[1]));
+      if (!found) return apiError(res, 404, 'Not found');
+      return send(res, 200, { id: album[1], uri: found.uri, name: found.name, images: found.tracks[0]?.album.images || [],
+        tracks: page(found.tracks, 0, 50, `albums/${album[1]}/tracks`) });
+    }
+    album = /^albums\/([^/]+)\/tracks$/.exec(p);
+    if (req.method === 'GET' && album) {
+      const found = s.albums.find(a => a.uri === `spotify:album:${album[1]}` || a.uri.endsWith(':' + album[1]));
+      if (!found) return apiError(res, 404, 'Not found');
+      return send(res, 200, page(found.tracks, offset, limit, `albums/${album[1]}/tracks`));
+    }
+    const artist = /^artists\/([^/]+)\/albums$/.exec(p);
+    if (req.method === 'GET' && artist) {
+      const items = s.albums.filter(a => a.tracks.some(t => (t.artists || []).some(ar => ar.id === artist[1] || ar.name === artist[1])))
+        .map(a => ({ id: a.uri.split(':').pop(), uri: a.uri, name: a.name, artists: a.tracks[0]?.artists || [], images: a.tracks[0]?.album.images || [] }));
+      return send(res, 200, page(items, offset, limit, p));
+    }
+    if (req.method === 'GET' && p === 'me/player/recently-played') {
+      if (!scopeOf(req).includes('user-read-recently-played')) return apiError(res, 403, 'Insufficient client scope');
+      const items = [...s.recent].reverse().map(track => ({ played_at: '2026-12-27T00:00:00Z', track }));
+      return send(res, 200, page(items, 0, Math.min(limit, 20), 'me/player/recently-played'));
+    }
     if (req.method === 'GET' && p === 'search') {
       // Development Mode apps get at most 10 (seen 2026-12-26).
-      if (!q.q || q.type !== 'track' || limit > 10) return apiError(res, 400, 'Invalid search');
+      const types = String(q.type || '').split(',');
+      if (!q.q || !types.includes('track') || limit > 10) return apiError(res, 400, 'Invalid search');
       const words = q.q.toLowerCase();
       const found = s.albums.flatMap(a => a.tracks).filter(t => (t.name + ' ' + t.artists[0].name).toLowerCase().includes(words));
-      return send(res, 200, { tracks: page(found, offset, limit, 'search') });
+      const albumsFound = types.includes('album') ? s.albums.filter(a => a.name.toLowerCase().includes(words)).map(a => ({
+        id: a.uri.split(':').pop(), uri: a.uri, name: a.name, artists: a.tracks[0]?.artists || [], images: a.tracks[0]?.album.images || [],
+      })) : [];
+      const artistsFound = types.includes('artist') ? [...new Map(s.albums.flatMap(a => a.tracks).flatMap(t => t.artists || []).filter(ar => ar.name.toLowerCase().includes(words)).map(ar => [ar.name, ar])).values()]
+        .map((ar, i) => ({ id: ar.id || `ar${i}`, uri: ar.uri || `spotify:artist:ar${i}`, name: ar.name, images: [] })) : [];
+      return send(res, 200, { tracks: page(found, offset, limit, 'search'), albums: page(albumsFound, 0, limit, 'search'), artists: page(artistsFound, 0, limit, 'search') });
     }
     if (req.method === 'GET' && p === 'me/player/queue') {
       const now = current();

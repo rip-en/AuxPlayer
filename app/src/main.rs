@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use gfx::{Gfx, Paint, Surface, Theme};
 use json::Value;
-use panel::{Act, Can, Found, Player, Playlist, Status, Track, Tracks, Ui, View};
+use panel::{Act, Can, Found, Hit, Player, Playlist, Status, Track, Tracks, Ui, View};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE: u32 = WM_APP + 2;
@@ -68,6 +68,8 @@ const WM_SMTC: u32 = WM_APP + 9;
 /// drawing afresh when wParam is 1.
 #[cfg(debug_assertions)]
 const WM_COLOUR: u32 = WM_APP + 11;
+/// Sends a playlist reorder after the mouse message that asked for it has finished.
+const WM_REORDER: u32 = WM_APP + 12;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -202,6 +204,7 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static REORDER: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -1024,9 +1027,43 @@ fn box_key(app: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
     true
 }
 
+/// A key in the playlist name box.
+fn name_key(app: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool) -> bool {
+    let f = &mut app.ui.name;
+    match key {
+        VK_TAB | VK_ESCAPE | VK_PRIOR | VK_NEXT | VK_F12 => return false,
+        VK_LEFT => f.go(if ctrl { f.word(true) } else { f.caret().saturating_sub(1) }, shift),
+        VK_RIGHT => f.go(if ctrl { f.word(false) } else { f.caret() + 1 }, shift),
+        VK_HOME => f.go(0, shift),
+        VK_END => f.go(usize::MAX, shift),
+        VK_DELETE => {
+            let to = f.caret() + 1;
+            f.delete(to);
+        }
+        VK_RETURN => {
+            save_name(app);
+            return true;
+        }
+        _ => return true,
+    }
+    caret_moved(app);
+    true
+}
+
 /// A character typed in the flyout. Letters go to the search box from anywhere a list shows, opening
 /// it first; Space stays play and pause until the box is in use.
 fn panel_char(app: &mut App, unit: u16) {
+    if app.ui.view == View::Name {
+        if unit == 0x08 {
+            app.ui.name.delete(app.ui.name.caret().saturating_sub(1));
+        } else if unit >= 0x20 && unit != 0x7F {
+            app.ui.name.insert(&[unit]);
+        } else {
+            return;
+        }
+        caret_moved(app);
+        return;
+    }
     let text = unit >= 0x20 && unit != 0x7F;
     if !app.ui.editing() {
         let searches = app.ui.searchable() && !app.ui.vol_open;
@@ -1278,6 +1315,87 @@ fn random_start(pl: &Playlist, songs: Option<&Tracks>) -> Option<usize> {
         }
         None => pick(count),
     }
+}
+
+fn open_name(app: &mut App, playlist: Option<Playlist>) {
+    app.ui.name_from = app.ui.view;
+    app.ui.renaming = playlist.as_ref().map(|p| p.id.clone());
+    app.ui.name = field::Field::default();
+    if let Some(pl) = playlist {
+        app.ui.name.insert(&pl.name.encode_utf16().collect::<Vec<u16>>());
+        app.ui.name.select_all();
+    }
+    app.ui.view = View::Name;
+    app.ui.focus = Some(Act::NameBox);
+    caret_moved(app);
+}
+
+fn save_name(app: &mut App) {
+    let name = app.ui.name.text().trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    if let Some(id) = app.ui.renaming.clone() {
+        engine::send(format!("{{\"t\":\"rename\",\"id\":{},\"name\":{}}}", js(&id), js(&name)));
+    } else {
+        engine::send(format!("{{\"t\":\"create\",\"name\":{}}}", js(&name)));
+        app.ui.view = View::Main;
+    }
+}
+
+fn open_album(app: &mut App, h: Hit) {
+    app.ui.opened = h.clone();
+    app.ui.opened_songs = Tracks { loading: true, ..Default::default() };
+    app.ui.view = View::Album;
+    app.ui.scroll_to(0.0);
+    engine::send(format!("{{\"t\":\"album\",\"id\":{}}}", js(&h.id)));
+}
+
+fn finish_row_drag(app: &mut App) {
+    let Some((from, y)) = app.ui.row_drag.take() else { return };
+    let Some(to) = app.ui.drop_row(y) else {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        return;
+    };
+    match (from, to) {
+        (Act::Track(a), Act::Track(b)) if a != b => {
+            let View::Playlist(i) = app.ui.view else { return };
+            let Some(pl) = app.ui.playlist(i).cloned() else { return };
+            let before = if a < b { b + 1 } else { b };
+            if let Some(t) = app.ui.tracks.get_mut(&pl.id) {
+                if a < t.items.len() {
+                    let song = t.items.remove(a);
+                    t.items.insert(b.min(t.items.len()), song);
+                }
+            }
+            let msg = format!(
+                "{{\"t\":\"reorder\",\"id\":{},\"from\":{a},\"before\":{before},\"snapshot\":{}}}",
+                js(&pl.id),
+                js(&pl.snapshot)
+            );
+            REORDER.with(|r| *r.borrow_mut() = Some(msg));
+            unsafe {
+                let _ = PostMessageW(Some(app.panel), WM_REORDER, WPARAM(0), LPARAM(0));
+            }
+        }
+        (Act::Playlist(a), Act::Playlist(b)) if a != b => {
+            let (Some(ida), Some(idb)) = (app.ui.playlist(a).map(|p| p.id.clone()), app.ui.playlist(b).map(|p| p.id.clone())) else { return };
+            if let (Some(ia), Some(ib)) = (app.ui.pinned.iter().position(|p| p == &ida), app.ui.pinned.iter().position(|p| p == &idb)) {
+                let id = app.ui.pinned.remove(ia);
+                let at = if ia < ib { ib - 1 } else { ib };
+                app.ui.pinned.insert(at.min(app.ui.pinned.len()), id);
+                store::set_pinned(&app.ui.pinned);
+                app.ui.sort_playlists();
+            }
+        }
+        _ => {}
+    }
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    invalidate(app.panel);
 }
 
 /// Asks the page to play a playlist.
@@ -1629,6 +1747,32 @@ fn other_can(app: &App, a: Act) -> bool {
 // ---- Messages from the player page ------------------------------------------------------------
 
 /// A song as the page sends it.
+fn hit(v: &Value) -> Hit {
+    Hit {
+        id: text(v, "id"),
+        uri: text(v, "uri"),
+        name: text(v, "name"),
+        artists: text(v, "artists"),
+        img: text(v, "img"),
+    }
+}
+
+/// Asks which of these songs are in Liked Songs.
+fn ask_liked(app: &App, uris: &[String]) {
+    if uris.is_empty() || !app.ui.signed_in() {
+        return;
+    }
+    let list = uris.iter().take(40).map(|u| js(u)).collect::<Vec<_>>().join(",");
+    engine::send(format!("{{\"t\":\"likedMany\",\"uris\":[{list}]}}"));
+}
+
+fn like_uri(app: &mut App, uri: &str) {
+    if uri.starts_with("spotify:track:") {
+        let on = !app.ui.song_liked(uri);
+        engine::send(format!("{{\"t\":\"like\",\"uri\":{},\"on\":{on}}}", js(uri)));
+    }
+}
+
 fn track(v: &Value) -> Track {
     Track {
         name: text(v, "name"),
@@ -1727,6 +1871,7 @@ fn on_engine(app: &mut App, raw: &str) {
                 "add" => (auth::More::AddSongs, "Allow adding songs in your browser"),
                 "liked" => (auth::More::LikedSongs, "Allow liked songs in your browser"),
                 "like" => (auth::More::Like, "Allow liking songs in your browser"),
+                "recent" => (auth::More::Recent, "Allow recently played in your browser"),
                 _ => return auth::provide_url(&url),
             };
             if auth::begin_more(app.main, WM_AUTH, &store::client_id(), &url, more) {
@@ -1768,6 +1913,8 @@ fn on_engine(app: &mut App, raw: &str) {
             app.ui.queue.msg = v.get("msg").and_then(Value::str).map(str::to_string);
             app.ui.queue.now = v.get("now").map(track).filter(|t| !t.uri.is_empty());
             app.ui.queue.items = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(track).collect();
+            let uris: Vec<String> = app.ui.queue.items.iter().map(|t| t.uri.clone()).filter(|u| !u.is_empty()).collect();
+            ask_liked(app, &uris);
             tidy_art(app);
             invalidate(app.panel);
         }
@@ -1783,7 +1930,19 @@ fn on_engine(app: &mut App, raw: &str) {
         "likedSong" => {
             if v.get("ok").and_then(Value::bool) == Some(true) {
                 let on = v.get("on").and_then(Value::bool).unwrap_or(false);
-                app.ui.liked = Some(on);
+                let uri = text(&v, "uri");
+                if !uri.is_empty() {
+                    if on {
+                        app.ui.liked_uris.insert(uri.clone());
+                    } else {
+                        app.ui.liked_uris.remove(&uri);
+                    }
+                    if uri == app.ui.now.uri {
+                        app.ui.liked = Some(on);
+                    }
+                } else {
+                    app.ui.liked = Some(on);
+                }
                 toast(app, if on { "Liked" } else { "Removed from Liked Songs" });
                 if let Some(pl) = app.ui.playlists.as_ref().and_then(|l| l.iter().find(|p| panel::is_liked(&p.uri))) {
                     app.ui.tracks.remove(&pl.id);
@@ -1795,7 +1954,15 @@ fn on_engine(app: &mut App, raw: &str) {
         }
         "likedNow" => {
             if text(&v, "uri") == app.ui.now.uri {
-                app.ui.liked = v.get("on").and_then(Value::bool);
+                let on = v.get("on").and_then(Value::bool);
+                app.ui.liked = on;
+                if let Some(on) = on {
+                    if on {
+                        app.ui.liked_uris.insert(app.ui.now.uri.clone());
+                    } else {
+                        app.ui.liked_uris.remove(&app.ui.now.uri);
+                    }
+                }
                 invalidate(app.panel);
             }
         }
@@ -1896,7 +2063,7 @@ fn on_engine(app: &mut App, raw: &str) {
         }
         "tracks" => {
             let id = text(&v, "id");
-            let items = v
+            let items: Vec<Track> = v
                 .get("items")
                 .map(|a| a.array())
                 .unwrap_or(&[])
@@ -1907,8 +2074,18 @@ fn on_engine(app: &mut App, raw: &str) {
             let readable = v.get("readable").and_then(Value::bool).unwrap_or(false);
             let ask = v.get("ask").and_then(Value::bool).unwrap_or(false);
             let more = v.get("more").and_then(Value::bool).unwrap_or(false);
+            let liked_list = app.ui.playlists.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).is_some_and(|p| panel::is_liked(&p.uri));
+            if liked_list {
+                for t in &items {
+                    if !t.uri.is_empty() {
+                        app.ui.liked_uris.insert(t.uri.clone());
+                    }
+                }
+            }
+            let uris: Vec<String> = items.iter().map(|t| t.uri.clone()).filter(|u| !u.is_empty()).collect();
             app.ui.tracks.insert(id, Tracks { items, readable, loading: false, more, ask, msg });
             app.ui.look();
+            ask_liked(app, &uris);
             read_library(app);
             remember_last(app);
             invalidate(app.panel);
@@ -1922,7 +2099,107 @@ fn on_engine(app: &mut App, raw: &str) {
             s.msg = v.get("msg").and_then(Value::str).map(str::to_string);
             let song = |f: &Value| Found { track: track(f), album: text(f, "album") };
             s.found = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(song).collect();
+            s.albums = v.get("albums").map(|a| a.array()).unwrap_or(&[]).iter().map(hit).collect();
+            s.artists = v.get("artists").map(|a| a.array()).unwrap_or(&[]).iter().map(hit).collect();
+            let uris: Vec<String> = s.found.iter().map(|f| f.track.uri.clone()).filter(|u| !u.is_empty()).collect();
             app.ui.spotify_changed();
+            ask_liked(app, &uris);
+            tidy_art(app);
+            invalidate(app.panel);
+        }
+        "likedMany" => {
+            let uris = v.get("uris").map(|a| a.array()).unwrap_or(&[]);
+            let on = v.get("on").map(|a| a.array()).unwrap_or(&[]);
+            for (uri, flag) in uris.iter().zip(on) {
+                let Some(uri) = uri.str() else { continue };
+                if flag.bool() == Some(true) {
+                    app.ui.liked_uris.insert(uri.to_string());
+                } else {
+                    app.ui.liked_uris.remove(uri);
+                }
+            }
+            invalidate(app.panel);
+        }
+        "made" => {
+            if v.get("ok").and_then(Value::bool) == Some(true) {
+                toast(app, format!("Made {}", text(&v, "name")));
+                app.ui.view = View::Main;
+            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                toast(app, msg);
+            }
+            invalidate(app.panel);
+        }
+        "renamed" => {
+            if v.get("ok").and_then(Value::bool) == Some(true) {
+                let id = text(&v, "id");
+                let name = text(&v, "name");
+                if let Some(p) = app.ui.playlists.as_mut().and_then(|l| l.iter_mut().find(|p| p.id == id)) {
+                    p.name = name.clone();
+                }
+                toast(app, format!("Renamed to {name}"));
+                app.ui.view = app.ui.name_from;
+            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                toast(app, msg);
+            }
+            invalidate(app.panel);
+        }
+        "reordered" => {
+            if v.get("ok").and_then(Value::bool) != Some(true) {
+                if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                    toast(app, msg);
+                }
+                let id = text(&v, "id");
+                if let Some(i) = app.ui.playlists.as_ref().and_then(|l| l.iter().position(|p| p.id == id)) {
+                    app.ui.tracks.remove(&id);
+                    load_tracks(app, i);
+                }
+            } else {
+                let id = text(&v, "id");
+                let snap = text(&v, "snapshot");
+                if let Some(p) = app.ui.playlists.as_mut().and_then(|l| l.iter_mut().find(|p| p.id == id)) {
+                    if !snap.is_empty() {
+                        p.snapshot = snap;
+                    }
+                }
+            }
+            invalidate(app.panel);
+        }
+        "recent" => {
+            app.ui.recent.loading = false;
+            app.ui.recent.ask = v.get("ask").and_then(Value::bool).unwrap_or(false);
+            app.ui.recent.msg = v.get("msg").and_then(Value::str).map(str::to_string);
+            app.ui.recent.items = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(track).collect();
+            let uris: Vec<String> = app.ui.recent.items.iter().map(|t| t.uri.clone()).filter(|u| !u.is_empty()).collect();
+            ask_liked(app, &uris);
+            tidy_art(app);
+            invalidate(app.panel);
+        }
+        "album" => {
+            if text(&v, "id") != app.ui.opened.id {
+                return;
+            }
+            app.ui.opened.uri = text(&v, "uri");
+            app.ui.opened.name = text(&v, "name");
+            app.ui.opened.img = text(&v, "img");
+            app.ui.opened_songs.loading = false;
+            app.ui.opened_songs.msg = v.get("msg").and_then(Value::str).map(str::to_string);
+            app.ui.opened_songs.items = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(track).collect();
+            let uris: Vec<String> = app.ui.opened_songs.items.iter().map(|t| t.uri.clone()).filter(|u| !u.is_empty()).collect();
+            ask_liked(app, &uris);
+            tidy_art(app);
+            invalidate(app.panel);
+        }
+        "artist" => {
+            if text(&v, "id") != app.ui.opened.id {
+                return;
+            }
+            app.ui.opened.name = text(&v, "name");
+            app.ui.opened_albums = v.get("albums").map(|a| a.array()).unwrap_or(&[]).iter().map(hit).collect();
+            if let Some(msg) = v.get("msg").and_then(Value::str) {
+                app.ui.opened_songs.msg = Some(msg.to_string());
+            } else {
+                app.ui.opened_songs.msg = None;
+            }
             tidy_art(app);
             invalidate(app.panel);
         }
@@ -2326,6 +2603,20 @@ fn act(app: &mut App, a: Act) {
             typed(app);
             caret_moved(app);
         }
+        Act::Back if app.ui.view == View::Name => {
+            app.ui.view = app.ui.name_from;
+            app.ui.renaming = None;
+            app.ui.name = field::Field::default();
+            caret_moved(app);
+        }
+        Act::Back if matches!(app.ui.view, View::Album | View::Artist) => {
+            app.ui.view = View::Search;
+            app.ui.scroll_to(0.0);
+        }
+        Act::Back if app.ui.view == View::Recent => {
+            app.ui.view = View::Main;
+            app.ui.scroll_to(app.ui.main_scroll);
+        }
         Act::Back if app.ui.view == View::Pick => {
             app.ui.adding_song = None;
             app.ui.view = app.ui.pick_from;
@@ -2437,6 +2728,16 @@ fn act(app: &mut App, a: Act) {
             // Posted: the window's teardown needs the app's state, which is in use here.
             let _ = PostMessageW(Some(app.main), WM_QUIT_APP, WPARAM(0), LPARAM(0));
         },
+        Act::Track(j) if matches!(app.ui.view, View::Recent | View::Album) => {
+            if let Some((tr, _)) = app.ui.song_track(j) {
+                let ctx = if app.ui.view == View::Album { app.ui.opened.uri.clone() } else { String::new() };
+                if !ctx.is_empty() {
+                    play(app, &ctx, From::Song(&tr.uri));
+                } else {
+                    engine::send(format!("{{\"t\":\"playUris\",\"uris\":[{}]}}", js(&tr.uri)));
+                }
+            }
+        }
         // From its album: the only list a found song is known to be in.
         Act::Track(j) if app.ui.view == View::Search => {
             if let Some(f) = app.ui.search.found.get(j).cloned() {
@@ -2540,10 +2841,60 @@ fn act(app: &mut App, a: Act) {
             app.ui.adding_song = None;
             app.ui.view = app.ui.pick_from;
         }
-        Act::Like => {
-            if app.ui.now.uri.starts_with("spotify:track:") {
-                let on = app.ui.liked != Some(true);
-                engine::send(format!("{{\"t\":\"like\",\"uri\":{},\"on\":{on}}}", js(&app.ui.now.uri)));
+        Act::Like => like_uri(app, &app.ui.now.uri.clone()),
+        Act::LikeTrack(j) => {
+            if let Some((tr, _)) = app.ui.song_track(j) {
+                like_uri(app, &tr.uri);
+            }
+        }
+        Act::LikeOwn(j) => {
+            if let Some((_, tr)) = app.ui.search.own.get(j).and_then(|o| app.ui.own_song(o)) {
+                like_uri(app, &tr.uri.clone());
+            }
+        }
+        Act::LikeQueue(j) => {
+            if let Some(tr) = app.ui.queue.items.get(j) {
+                like_uri(app, &tr.uri.clone());
+            }
+        }
+        Act::NewPlaylist => open_name(app, None),
+        Act::Rename => {
+            if let View::Playlist(i) = app.ui.view {
+                if let Some(pl) = app.ui.playlist(i).filter(|p| p.own && !panel::is_liked(&p.uri)).cloned() {
+                    open_name(app, Some(pl));
+                }
+            }
+        }
+        Act::NameBox => {
+            app.ui.focus = Some(Act::NameBox);
+            caret_moved(app);
+        }
+        Act::Recent => {
+            app.ui.main_scroll = app.ui.scroll;
+            app.ui.view = View::Recent;
+            app.ui.scroll_to(0.0);
+            app.ui.recent.loading = true;
+            app.ui.recent.msg = None;
+            engine::send("{\"t\":\"recent\"}".into());
+        }
+        Act::AlbumHit(j) => {
+            if let Some(h) = app.ui.search.albums.get(j).cloned() {
+                open_album(app, h);
+            }
+        }
+        Act::ArtistHit(j) => {
+            if let Some(h) = app.ui.search.artists.get(j).cloned() {
+                app.ui.opened = h.clone();
+                app.ui.opened_albums.clear();
+                app.ui.opened_songs = Tracks::default();
+                app.ui.view = View::Artist;
+                app.ui.scroll_to(0.0);
+                engine::send(format!("{{\"t\":\"artist\",\"id\":{},\"name\":{}}}", js(&h.id), js(&h.name)));
+            }
+        }
+        Act::ArtistAlbum(j) => {
+            if let Some(h) = app.ui.opened_albums.get(j).cloned() {
+                open_album(app, h);
             }
         }
         Act::Remove(j) => {
@@ -2593,6 +2944,9 @@ fn set_volume(app: &mut App, v: f32) {
 /// goes back or hides. While the search box has the focus its own keys come first. Held down
 /// (`repeat`), a key moves or scrolls on, but presses nothing again.
 fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool, repeat: bool) {
+    if a.ui.view == View::Name && !a.ui.vol_open && name_key(a, key, shift, ctrl) {
+        return;
+    }
     if a.ui.editing() && !a.ui.vol_open && box_key(a, key, shift, ctrl) {
         return;
     }
@@ -2602,6 +2956,9 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool, repeat: boo
             if a.ui.vol_open {
                 a.ui.vol_open = false;
                 a.ui.focus = Some(Act::VolumeMenu);
+            } else if a.ui.view == View::Name {
+                act(a, Act::Back);
+                a.ui.focus = None;
             } else if a.ui.box_open() && !a.ui.search.field.is_empty() {
                 act(a, Act::ClearSearch);
             } else if a.ui.view != View::Main {
@@ -2927,6 +3284,12 @@ fn dip_point(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
 extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_REORDER => {
+                if let Some(msg) = REORDER.with(|r| r.borrow_mut().take()) {
+                    engine::send(msg);
+                }
+                LRESULT(0)
+            }
             WM_PAINT => {
                 if with(paint).is_none() {
                     let _ = ValidateRect(Some(hwnd), None);
@@ -2993,6 +3356,13 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         a.ui.search.field.go(to, true);
                         caret_moved(a);
                         return;
+                    }
+                    if let Some((_, start)) = a.ui.row_drag {
+                        if (y - start).abs() > 4.0 {
+                            a.ui.pressed = None;
+                            invalidate(hwnd);
+                            return;
+                        }
                     }
                     if wparam.0 & 1 == 0 {
                         // Let go outside the flyout, which isn't told of that.
@@ -3075,6 +3445,19 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             SetCapture(hwnd);
                             caret_moved(a);
                         }
+                        Some(Act::NameBox) => {
+                            a.ui.focus = Some(Act::NameBox);
+                            caret_moved(a);
+                            a.ui.pressed = Some(Act::NameBox);
+                        }
+                        Some(act @ (Act::Track(_) | Act::Playlist(_)))
+                            if a.ui.can_reorder() && matches!(act, Act::Track(_))
+                                || matches!(act, Act::Playlist(i) if a.ui.playlist(i).is_some_and(|p| a.ui.is_pinned(&p.id))) =>
+                        {
+                            a.ui.row_drag = Some((act, y));
+                            a.ui.pressed = Some(act);
+                            SetCapture(hwnd);
+                        }
                         _ => a.ui.pressed = h,
                     }
                     invalidate(hwnd);
@@ -3087,6 +3470,15 @@ extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if a.ui.drag.is_some() {
                         finish_drag(a);
                         return;
+                    }
+                    if let Some((start, y0)) = a.ui.row_drag {
+                        if (y - y0).abs() > 4.0 {
+                            a.ui.row_drag = Some((start, y));
+                            finish_row_drag(a);
+                            return;
+                        }
+                        a.ui.row_drag = None;
+                        let _ = ReleaseCapture();
                     }
                     if a.ui.grab.take().is_some() {
                         let _ = ReleaseCapture();
