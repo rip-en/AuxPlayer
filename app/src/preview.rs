@@ -19,7 +19,7 @@ use windows_numerics::Matrix3x2;
 use crate::band;
 use crate::gfx::{self, Gfx, Paint, Rgb, Theme};
 use crate::glass::Sheet;
-use crate::panel::{Flags, Found, Img, Playing, Playlist, Status, Track, Tracks, Ui, View, Act};
+use crate::panel::{Flags, Found, Img, Playing, Player, Playlist, Status, Track, Tracks, Ui, View, Act};
 
 thread_local! {
     static WANTED: Cell<bool> = const { Cell::new(false) };
@@ -597,6 +597,24 @@ pub fn run(dir: Option<&String>) {
     let mut results = Vec::new();
     for dark in [true, false] {
         results.push(flyout(&g, &dir, "playing", dark, |ui| ui.now = playing(false)));
+        results.push(flyout(&g, &dir, "queue", dark, |ui| {
+            ui.now = playing(false);
+            ui.view = View::Queue;
+            ui.queue.items = SONGS.iter().take(5).map(|(name, artists, ms)| Track {
+                name: (*name).into(),
+                artists: (*artists).into(),
+                uri: format!("spotify:track:{name}"),
+                ms: *ms,
+                img: String::new(),
+            }).collect();
+        }));
+        results.push(flyout(&g, &dir, "players", dark, |ui| {
+            ui.now = playing(false);
+            ui.players = Some(vec![
+                Player { id: "vlc".into(), name: "VLC".into(), title: "Night bus".into(), artists: "Mira Chen".into(), img: String::new(), paused: true },
+                Player { id: "opera".into(), name: "Opera GX".into(), title: "A video".into(), artists: String::new(), img: String::new(), paused: false },
+            ]);
+        }));
         // A song Spotify went on to after the playlist, which can be added to it.
         results.push(flyout(&g, &dir, "add", dark, |ui| {
             ui.now = Playing { name: "Somebody Else Entirely".into(), artists: "The Long Name Orchestra".into(), uri: "spotify:track:x".into(), ..playing(false) };

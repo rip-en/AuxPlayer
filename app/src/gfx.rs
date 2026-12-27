@@ -181,6 +181,8 @@ pub enum Icon {
     Clear,
     /// A playlist kept at the top of the list.
     Pin,
+    /// The upcoming songs.
+    Queue,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,6 +558,11 @@ impl<'a> Paint<'a> {
             Icon::Pin => {
                 crisp(&arc(8.0, 6.0, 3.2, 0.0, 360.0));
                 crisp(&[(8.0, 9.2), (8.0, 13.5)]);
+            }
+            Icon::Queue => {
+                crisp(&[(3.5, 4.5), (12.5, 4.5)]);
+                crisp(&[(3.5, 8.0), (12.5, 8.0)]);
+                crisp(&[(3.5, 11.5), (9.5, 11.5)]);
             }
             Icon::Heart => {
                 // One side, from the point at the foot up and over to the dip; then its mirror.

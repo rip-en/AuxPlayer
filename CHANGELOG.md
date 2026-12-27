@@ -2,12 +2,6 @@
 
 What changed in each version of Aux, newest first.
 
-## [Unreleased]
-
-- The README no longer sends people to a GitHub release that is not published yet.
-- README pictures show the 0.8.0 panel: pins, add, remove, Black, and Version 0.8.0.
-- An e2e copy can follow a stand-in Windows player when `AUX_FAKE_PLAYERS` is set.
-
 ## [0.8.0] - 2026-12-27
 
 This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of this fork update from
@@ -18,8 +12,14 @@ This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of th
 - Pin playlists: the pin on a playlist keeps it at the top of the list, under Liked Songs.
 - Add any song to a playlist: **+** on a song, or beside the speaker, then pick the playlist.
 - Like the song playing, and remove a song from a playlist of yours.
-- Other players: Windows media players that are open show above your playlists. Pick one to control it from the taskbar.
+- Other players: Windows media players that are open show under **Other players**, above your Spotify playlists. Pick one to control it from the taskbar.
 - A **Black** theme, pure black for OLED screens.
+- Queue: a tab lists upcoming songs. Add a song to the queue, or click a queued song to play it. Spotify's public API cannot reorder or remove queued songs, so those stay in the Spotify app.
+
+### Changed
+
+- The README no longer sends people to a GitHub release that is not published yet.
+- README pictures show the 0.8.0 panel: Playlists and Queue tabs, Other players, pins, add, queue, remove, Black, and Version 0.8.0.
 
 ### Fixed
 
@@ -27,6 +27,8 @@ This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of th
 - Signing out while Aux is controlling another player no longer leaves the dock stuck on that player.
 - The dock only offers the controls the other player can actually use.
 - Liked Songs no longer shows a pin, because it always stays first.
+- Aux's own Spotify player no longer appears under Other players as Microsoft Edge.
+- Other players and Spotify playlists now have separate headings.
 
 ## [0.7.1] - 2026-12-27
 

@@ -271,6 +271,37 @@ async function askFor(what) {
   send({ t: 'authUrl', url, more: what.t });
   return true;
 }
+function queueTrack(tr) {
+  if (!tr || !tr.uri) return null;
+  return { name: tr.name || '', artists: (tr.artists || []).map(a => a.name).join(', '),
+    uri: tr.is_playable === false ? '' : tr.uri, ms: tr.duration_ms || 0, img: pickImage(tr.album && tr.album.images, 56) };
+}
+async function loadQueue() {
+  const mine = session;
+  try {
+    const r = await api('me/player/queue');
+    if (mine !== session) return;
+    // Nothing playing, or no player yet: an empty queue, not an error.
+    if (r.status === 204 || r.status === 404) { send({ t: 'queue', items: [] }); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    send({ t: 'queue', now: queueTrack(j.currently_playing), items: (j.queue || []).map(queueTrack).filter(Boolean) });
+  } catch (e) {
+    log('queue: ' + e.message);
+    if (mine === session) send({ t: 'queue', msg: 'Couldn’t load the queue. Try again.' });
+  }
+}
+async function addQueue(m) {
+  const mine = session;
+  try {
+    const q = 'me/player/queue?uri=' + encodeURIComponent(m.uri) + (deviceId ? '&device_id=' + deviceId : '');
+    const r = await api(q, { method: 'POST' });
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'queued', ok: true, name: m.name || '' });
+    loadQueue();
+  } catch (e) { log('enqueue: ' + e.message); if (mine === session) send({ t: 'queued', ok: false, msg: 'Couldn’t add that song to the queue. Try again.' }); }
+}
 // Adds a song to the end of one of the user's playlists. A sign-in from before Aux could do this
 // lacks the permission: the browser asks for it once, and the song is added after that (`asked`).
 let songsAdded = 0;
@@ -511,6 +542,9 @@ async function cmd(m) {
       case 'code': await finishSignIn(m.code, m.state, m.error); break;
       case 'signOut': signOut(); break;
       case 'playlists': loadPlaylists(); break;
+      case 'queue': loadQueue(); break;
+      case 'enqueue': await addQueue(m); break;
+      case 'playUris': await playHere({ uris: m.uris }, still); break;
       case 'state': sendState(lastState); break;
       case 'tracks': loadTracks(m.id); break;
       case 'search': search(m.n, m.q); break;

@@ -1763,6 +1763,23 @@ fn on_engine(app: &mut App, raw: &str) {
             }
             invalidate(app.panel);
         }
+        "queue" => {
+            app.ui.queue.loading = false;
+            app.ui.queue.msg = v.get("msg").and_then(Value::str).map(str::to_string);
+            app.ui.queue.now = v.get("now").map(track).filter(|t| !t.uri.is_empty());
+            app.ui.queue.items = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(track).collect();
+            tidy_art(app);
+            invalidate(app.panel);
+        }
+        "queued" => {
+            if v.get("ok").and_then(Value::bool) == Some(true) {
+                let name = text(&v, "name");
+                toast(app, if name.is_empty() { "Added to queue".into() } else { format!("Added {name} to queue") });
+            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                toast(app, msg);
+            }
+            invalidate(app.panel);
+        }
         "likedSong" => {
             if v.get("ok").and_then(Value::bool) == Some(true) {
                 let on = v.get("on").and_then(Value::bool).unwrap_or(false);
@@ -1971,6 +1988,9 @@ fn on_engine(app: &mut App, raw: &str) {
                 app.ui.liked = None;
             }
             now_changed(app);
+            if app.ui.view == View::Queue {
+                engine::send("{\"t\":\"queue\"}".into());
+            }
         }
         // A command failed; the page sends the real state next, which replaces any guess.
         "error" => {
@@ -2254,6 +2274,36 @@ fn act(app: &mut App, a: Act) {
             app.ui.scroll_to(0.0);
             app.ui.view = View::Playlist(i);
             load_tracks(app, i);
+        }
+        Act::Playlists => {
+            app.ui.view = View::Main;
+            app.ui.scroll_to(app.ui.main_scroll);
+        }
+        Act::Queue => {
+            app.ui.main_scroll = app.ui.scroll;
+            app.ui.view = View::Queue;
+            app.ui.scroll_to(0.0);
+            app.ui.queue.loading = true;
+            app.ui.queue.msg = None;
+            engine::send("{\"t\":\"queue\"}".into());
+        }
+        Act::QueueItem(j) => {
+            let uris: Vec<String> = app.ui.queue.items.iter().skip(j).map(|t| t.uri.clone()).filter(|u| !u.is_empty()).collect();
+            if !uris.is_empty() {
+                leave_other(app);
+                let list = uris.iter().map(|u| js(u)).collect::<Vec<_>>().join(",");
+                engine::send(format!("{{\"t\":\"playUris\",\"uris\":[{list}]}}"));
+            }
+        }
+        Act::QueueTrack(j) => {
+            if let Some((tr, _)) = app.ui.song_track(j) {
+                engine::send(format!("{{\"t\":\"enqueue\",\"uri\":{},\"name\":{}}}", js(&tr.uri), js(&tr.name)));
+            }
+        }
+        Act::QueueOwn(j) => {
+            if let Some((_, tr)) = app.ui.search.own.get(j).and_then(|o| app.ui.own_song(o)) {
+                engine::send(format!("{{\"t\":\"enqueue\",\"uri\":{},\"name\":{}}}", js(&tr.uri), js(&tr.name)));
+            }
         }
         Act::Search => {
             if let View::Playlist(_) = app.ui.view {

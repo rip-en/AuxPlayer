@@ -119,6 +119,8 @@ export async function startFakeSpotify({ certDir, clientId }) {
     /// whether it still names the playlist as what is playing then, as it does at first.
     after: [],
     afterNamesPlaylist: true,
+    /// Songs added with Add to queue, played after the current one.
+    queue: [],
     authorize: 'allow',
     faults: [],
     holds: [],
@@ -215,6 +217,11 @@ export async function startFakeSpotify({ certDir, clientId }) {
 
   function skip(step) {
     const p = s.play, n = songsOf(p.list).length;
+    if (step > 0 && s.queue.length) {
+      p.extra = s.queue.shift(); p.pos = 0; p.at = Date.now(); p.paused = false;
+      push();
+      return;
+    }
     let i = p.index + step;
     while (songsOf(p.list)[i]?.uri === '') i += step; // a song that is gone isn't played
     if (p.extra && step < 0) { p.extra = null; i = p.index; }
@@ -406,9 +413,32 @@ export async function startFakeSpotify({ certDir, clientId }) {
       const found = s.albums.flatMap(a => a.tracks).filter(t => (t.name + ' ' + t.artists[0].name).toLowerCase().includes(words));
       return send(res, 200, { tracks: page(found, offset, limit, 'search') });
     }
+    if (req.method === 'GET' && p === 'me/player/queue') {
+      const now = current();
+      const rest = s.play && !s.play.extra ? (songsOf(s.play.list) || []).slice(s.play.index + 1) : [];
+      return send(res, 200, { currently_playing: now, queue: [...s.queue, ...rest] });
+    }
+    if (req.method === 'POST' && p === 'me/player/queue') {
+      if (!scopeOf(req).includes('user-modify-playback-state')) return apiError(res, 403, 'Insufficient client scope');
+      const uri = q.uri || '';
+      const found = Object.values(s.lib.tracks).flat().concat(s.liked, s.albums.flatMap(a => a.tracks), s.after).find(t => t.uri === uri)
+        ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } };
+      s.queue.push(found);
+      return send(res, 204, '');
+    }
     if (req.method === 'PUT' && p === 'me/player/play') {
       if (!deviceOk(q.device_id)) return apiError(res, 404, 'Device not found');
-      const b = json(), id = b.context_uri === likedUri() ? 'liked' : (b.context_uri || '').replace('spotify:playlist:', '');
+      const b = json();
+      if (Array.isArray(b.uris) && b.uris.length) {
+        const found = uri => Object.values(s.lib.tracks).flat().concat(s.liked, s.albums.flatMap(a => a.tracks), s.after, s.queue).find(t => t.uri === uri)
+          ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } };
+        startPlayback(q.device_id, s.play?.list ?? 'pl0000', 0);
+        s.play.extra = found(b.uris[0]);
+        s.queue = b.uris.slice(1).map(found).concat(s.queue);
+        push();
+        return send(res, 204, '');
+      }
+      const id = b.context_uri === likedUri() ? 'liked' : (b.context_uri || '').replace('spotify:playlist:', '');
       const tracks = songsOf(id);
       if (!tracks) return apiError(res, 400, 'Invalid context uri');
       // Without an offset the real one starts at the first song, shuffle or not (seen 2026-12-26).

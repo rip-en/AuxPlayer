@@ -412,9 +412,19 @@ fn choose(all: &[Candidate], selected: &mut Option<(String, u64)>, current: Opti
 }
 
 /// Whether this media session belongs to Aux's own hidden Spotify player.
+/// Windows often names that session after Edge's WebView2 (`msedgewebview2.exe`), not Aux,
+/// and the song title is the hidden page's title, "Aux player".
 fn ours(aumid: &str) -> bool {
     let a = aumid.to_ascii_lowercase();
     a.contains("auxplayer") || a.contains("aux.localhost")
+}
+
+fn ours_session(aumid: &str, title: &str) -> bool {
+    ours(aumid) || (aumid.to_ascii_lowercase().contains("msedgewebview2") && title.eq_ignore_ascii_case("Aux player"))
+}
+
+fn webview2(aumid: &str) -> bool {
+    aumid.to_ascii_lowercase().contains("msedgewebview2")
 }
 
 /// The last part of an app id, without ".exe".
@@ -1355,7 +1365,18 @@ impl Worker<'_> {
                     let p = &mut self.players[i];
                     p.fetching = None;
                     p.take(got);
-                    if std::mem::take(&mut p.again) {
+                    // Aux's own hidden player is already the dock. Windows lists it as Edge's
+                    // WebView2, so it is dropped once its title is known.
+                    if ours_session(&p.aumid, &p.title) {
+                        self.players.remove(i);
+                    } else if webview2(&p.aumid) && p.title.is_empty() {
+                        // Wait for the title before listing a WebView2 session, or Aux's own
+                        // player would flash up as Microsoft Edge.
+                        p.known = false;
+                        if std::mem::take(&mut p.again) {
+                            self.read_song(i);
+                        }
+                    } else if std::mem::take(&mut p.again) {
                         self.read_song(i);
                     }
                     self.soon();
@@ -1536,7 +1557,7 @@ impl Worker<'_> {
         let known: Vec<Candidate> = self
             .players
             .iter()
-            .filter(|p| p.known)
+            .filter(|p| p.known && !ours_session(&p.aumid, &p.title))
             .map(|p| Candidate { id: &p.id, playing: p.clock.playing, since: p.since })
             .collect();
         if known.is_empty() && !self.players.is_empty() {
@@ -1560,7 +1581,7 @@ impl Worker<'_> {
         let items: Vec<String> = self
             .players
             .iter()
-            .filter(|p| p.known)
+            .filter(|p| p.known && !ours_session(&p.aumid, &p.title))
             .map(|p| {
                 format!(
                     "{{\"id\":{},\"name\":{},\"title\":{},\"artists\":{},\"img\":{},\"paused\":{}}}",
@@ -2026,6 +2047,16 @@ mod tests {
         }
         assert_eq!(exe_names("bitchord.exe"), ["bitchord"]);
         assert!(exe_names("Chrome.UserData.Profile1").contains(&"chrome".to_string()));
+    }
+
+    #[test]
+    fn aux_own_webview_is_not_another_player() {
+        assert!(ours_session("auxplayer.exe", "Song"));
+        assert!(ours_session("msedgewebview2.exe", "Aux player"));
+        assert!(ours_session("MSEdgeWebView2.EXE", "aux player"));
+        assert!(!ours_session("msedgewebview2.exe", "A video"));
+        assert!(!ours_session("msedge.exe", "Aux player"));
+        assert!(!ours_session("OperaSoftware.OperaGXWebBrowser.1", "A song"));
     }
 
     #[test]

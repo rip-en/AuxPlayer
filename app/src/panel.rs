@@ -25,6 +25,8 @@ const SONG_ROW: f32 = 44.0;
 const HEAD_ROW: f32 = 30.0;
 /// A row of Settings: as tall as lets them all fit above its foot.
 const SET_ROW: f32 = 31.0;
+/// Playlists / Queue, under the header.
+const TAB: f32 = 32.0;
 /// The fewest characters searched for without Enter.
 pub const SEARCH_MIN: usize = 2;
 /// How many songs from the user's own playlists show above Spotify's, until all are asked for.
@@ -106,6 +108,16 @@ pub enum Act {
     Player(usize),
     /// Stop controlling another player and return to Aux's own Spotify player.
     Aux,
+    /// Show the playlists tab.
+    Playlists,
+    /// Show the queue tab.
+    Queue,
+    /// Play this song from the queue.
+    QueueItem(usize),
+    /// Add the song in this row to the queue.
+    QueueTrack(usize),
+    /// Add a song found in one of the user's playlists to the queue.
+    QueueOwn(usize),
     /// Add the song in this row to a playlist.
     AddTrack(usize),
     /// Add a song found in one of the user's playlists to another playlist.
@@ -169,7 +181,7 @@ impl Act {
 
     /// A list row: the arrow keys move between these.
     fn row(self) -> bool {
-        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_) | Act::Player(_) | Act::Pick(_) | Act::Aux)
+        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_) | Act::Player(_) | Act::Pick(_) | Act::Aux | Act::QueueItem(_))
     }
 
     /// The control's id for screen readers (MSAA child id): stable while the list changes.
@@ -184,6 +196,9 @@ impl Act {
             Act::AddOwn(i) => 610_000 + i as i32,
             Act::Pick(i) => 700_000 + i as i32,
             Act::Remove(i) => 800_000 + i as i32,
+            Act::QueueItem(i) => 900_000 + i as i32,
+            Act::QueueTrack(i) => 910_000 + i as i32,
+            Act::QueueOwn(i) => 920_000 + i as i32,
             Act::Theme(i) => 200 + i as i32,
             Act::Accent(i) => 300 + i as i32,
             Act::Shortcut(i) => 400 + i as i32,
@@ -222,6 +237,8 @@ impl Act {
             Act::AddNow => 32,
             Act::Like => 33,
             Act::Aux => 34,
+            Act::Playlists => 35,
+            Act::Queue => 36,
             // Not one of the controls: the flyout itself.
             Act::ScrollBar => 0,
         }
@@ -385,6 +402,15 @@ pub struct Track {
     /// Its album's cover, where the list shows one: Liked Songs (a playlist's rows have their
     /// numbers) and the songs a search found.
     pub img: String,
+}
+
+/// Spotify's playback queue: the song playing, then what comes next.
+#[derive(Clone, Debug, Default)]
+pub struct Queue {
+    pub now: Option<Track>,
+    pub items: Vec<Track>,
+    pub loading: bool,
+    pub msg: Option<String>,
 }
 
 #[derive(Default)]
@@ -573,6 +599,8 @@ pub enum View {
     Shortcuts,
     /// Choosing a playlist to add a song to.
     Pick,
+    /// Songs Spotify will play next.
+    Queue,
 }
 
 /// The choices in Settings, as last read or set.
@@ -616,6 +644,7 @@ pub struct Ui {
     /// The account's Spotify plan as Spotify names it ("premium", "free"), once known.
     pub plan: String,
     pub tracks: HashMap<String, Tracks>,
+    pub queue: Queue,
     pub search: Search,
     /// The search box is open over the playlist open, for its songs.
     pub sifting: bool,
@@ -698,6 +727,7 @@ impl Ui {
             can: Can::all(),
             plan: String::new(),
             tracks: HashMap::new(),
+            queue: Queue::default(),
             search: Search::default(),
             sifting: false,
             songs_scroll: 0.0,
@@ -767,7 +797,7 @@ impl Ui {
         self.players.as_ref().and_then(|p| p.get(i))
     }
 
-    /// Whether the Players list offers a row back to Aux's own Spotify player.
+    /// Whether the Other players list offers a row back to Aux's own Spotify player.
     pub fn back_to_aux(&self) -> bool {
         self.following_other() && (self.signed_in() || self.remembered)
     }
@@ -776,6 +806,21 @@ impl Ui {
     fn players_block(&self) -> f32 {
         let n = self.player_count() + usize::from(self.back_to_aux());
         if n == 0 { 0.0 } else { HEAD_ROW + n as f32 * SONG_ROW }
+    }
+
+    /// A Playlists heading, shown when other players sit above the Spotify library.
+    fn playlists_heading(&self) -> f32 {
+        if (self.signed_in() || self.remembered) && self.players_block() > 0.0 { HEAD_ROW } else { 0.0 }
+    }
+
+    /// Where the Spotify playlists start on the main list.
+    fn lists_top(&self) -> f32 {
+        INSET + self.players_block() + self.playlists_heading()
+    }
+
+    /// Playlists and Queue, once signed in.
+    fn tabs_on(&self) -> bool {
+        (self.signed_in() || self.remembered) && matches!(self.view, View::Main | View::Queue)
     }
 
     /// Whether the other player on the dock can do `a`. Aux's own Spotify player can do all of them.
@@ -893,6 +938,7 @@ impl Ui {
                 .chain((0..self.player_count()).map(Act::Player))
                 .chain((0..self.playlists.as_ref().map_or(0, |l| l.len())).map(Act::Playlist))
                 .collect(),
+            View::Queue => (0..self.queue.items.len()).filter(|&j| !self.queue.items[j].uri.is_empty()).map(Act::QueueItem).collect(),
             View::Pick => (0..self.pick_lists().len()).map(Act::Pick).collect(),
             View::Playlist(_) => (0..self.song_rows()).map(|r| self.song_at(r)).filter(|&j| self.song(j).is_some_and(|s| playable(s.0))).map(Act::Track).collect(),
             View::Search => {
@@ -910,7 +956,8 @@ impl Ui {
         match (a, self.view) {
             (Act::Aux, _) => Some((INSET + HEAD_ROW, SONG_ROW)),
             (Act::Player(i), _) => Some((INSET + HEAD_ROW + (i + usize::from(self.back_to_aux())) as f32 * SONG_ROW, SONG_ROW)),
-            (Act::Playlist(i), _) => Some((INSET + self.players_block() + i as f32 * ROW, ROW)),
+            (Act::Playlist(i), _) => Some((self.lists_top() + i as f32 * ROW, ROW)),
+            (Act::QueueItem(j), _) => Some((INSET + HEAD_ROW + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Pick(i), _) => Some((INSET + i as f32 * ROW, ROW)),
             (Act::Own(j), _) => Some((self.search.parts().0 + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Track(j), View::Search) => Some((self.search.parts().2 + j as f32 * SONG_ROW, SONG_ROW)),
@@ -996,7 +1043,8 @@ impl Ui {
         let own = self.search.own.iter().take(self.search.own_rows()).filter_map(|o| self.own_song(o)).map(|s| &s.1.img);
         let songs = self.songs_in_view().filter_map(|at| self.open_songs().get(self.song_at(at))).map(|t| &t.img);
         let lists = self.playlists.iter().flatten().map(|p| &p.img);
-        let keep: HashSet<String> = self.search.found.iter().map(|f| &f.track.img).chain(own).chain(songs).chain(lists).cloned().collect();
+        let queued = self.queue.items.iter().map(|t| &t.img).chain(self.queue.now.iter().map(|t| &t.img));
+        let keep: HashSet<String> = self.search.found.iter().map(|f| &f.track.img).chain(own).chain(songs).chain(lists).chain(queued).cloned().collect();
         self.images.retain(|url, _| *url == self.now.img || url == last || keep.contains(url));
     }
 
@@ -1006,7 +1054,7 @@ impl Ui {
             && match self.view {
                 View::Main | View::Search => true,
                 View::Playlist(_) => !self.open_songs().is_empty(),
-                View::Settings | View::Shortcuts | View::Pick => false,
+                View::Settings | View::Shortcuts | View::Pick | View::Queue => false,
             }
     }
 
@@ -1131,6 +1179,10 @@ impl Ui {
                 let tr = self.tracks.get(&pl.id)?.items.get(j)?;
                 Some((tr, self.plays_from(pl, tr)))
             }
+            View::Queue => {
+                let tr = self.queue.items.get(j)?;
+                Some((tr, self.now.active && !tr.uri.is_empty() && tr.uri == self.now.uri))
+            }
             // A song found is that song wherever it plays from, and in the user's region.
             View::Search => {
                 let tr = &self.search.found.get(j)?.track;
@@ -1203,6 +1255,22 @@ impl Ui {
                 (format!("{title}, {sub}{playing}"), Button, None)
             }
             Act::Aux => (s("Aux, your Spotify playlists"), Button, None),
+            Act::Playlists => (s("Playlists"), Toggle(self.view == View::Main), None),
+            Act::Queue => (s("Queue"), Toggle(self.view == View::Queue), None),
+            Act::QueueItem(j) => {
+                let Some(tr) = self.queue.items.get(j) else { return (s("Song"), Button, None) };
+                let by = if tr.artists.is_empty() { String::new() } else { format!(" by {}", tr.artists) };
+                let playing = if self.now.active && !tr.uri.is_empty() && tr.uri == self.now.uri { ", playing" } else { "" };
+                (format!("{}{by}{playing}", tr.name), Button, None)
+            }
+            Act::QueueTrack(j) => {
+                let Some((tr, _)) = self.song(j) else { return (s("Add to queue"), Button, None) };
+                (format!("Add {} to queue", tr.name), Button, None)
+            }
+            Act::QueueOwn(j) => {
+                let Some((_, tr)) = self.search.own.get(j).and_then(|o| self.own_song(o)) else { return (s("Add to queue"), Button, None) };
+                (format!("Add {} to queue", tr.name), Button, None)
+            }
             Act::AddTrack(j) => {
                 let Some((tr, _)) = self.song(j) else { return (s("Add to a playlist"), Button, None) };
                 (format!("Add {} to a playlist", tr.name), Button, None)
@@ -1299,6 +1367,7 @@ impl Ui {
             View::Pick => "Add to a playlist",
             View::Playlist(_) => "Aux playlist",
             View::Search => "Aux search",
+            View::Queue => "Aux queue",
             View::Main => "Aux",
         }
     }
@@ -1460,11 +1529,13 @@ impl Ui {
             View::Main => {
                 let lists = self.playlists.as_ref().map_or(0.0, |p| p.len() as f32 * ROW);
                 let sign = if !self.signed_in() && !self.remembered { ROW } else { 0.0 };
-                self.players_block() + lists + sign + INSET * 2.0
+                self.players_block() + self.playlists_heading() + lists + sign + INSET * 2.0
             }
             View::Pick => self.pick_lists().len() as f32 * ROW + INSET * 2.0,
             View::Playlist(_) if self.sifted() && self.search.hits.is_empty() => 0.0,
             View::Playlist(_) => self.song_rows() as f32 * SONG_ROW + INSET * 2.0,
+            View::Queue if self.queue.items.is_empty() => HEAD_ROW + 56.0,
+            View::Queue => HEAD_ROW + self.queue.items.len() as f32 * SONG_ROW + INSET * 2.0,
             View::Search if self.search.looked.is_empty() => 0.0,
             // With nothing of Spotify's yet, room for the note.
             View::Search => self.search.parts().2 + (self.search.found.len() as f32 * SONG_ROW).max(56.0) + INSET,
@@ -1632,7 +1703,7 @@ impl Ui {
                 self.sifting = false;
             }
         }
-        if self.view == View::Search && !lib {
+        if (self.view == View::Search || self.view == View::Queue) && !lib {
             self.view = View::Main;
         }
         if self.view == View::Pick && self.adding_song.is_none() {
@@ -1669,16 +1740,21 @@ impl Ui {
                     View::Playlist(i) if !self.sifting => self.header_songs(p, t, i),
                     View::Playlist(_) => self.header_search(p, t),
                     View::Search => self.header_search(p, t),
-                    _ => self.header_main(p, t, if self.signed_in() || self.remembered { "Playlists" } else { "Players" }, true),
+                    _ => self.header_main(p, t, if view == View::Queue { "Queue" } else if self.signed_in() || self.remembered { "Playlists" } else { "Other players" }, true),
                 }
                 self.header_line(p, t);
                 let mut list_top = top;
                 if self.status == Status::Failed {
                     list_top += INSET + self.banner(p, t, top);
                 }
+                if self.tabs_on() {
+                    self.tabs(p, t, list_top);
+                    list_top += TAB;
+                }
                 match view {
                     View::Playlist(i) => self.songs(p, t, i, list_top, dock),
                     View::Search => self.found(p, t, list_top, dock),
+                    View::Queue => self.queue_list(p, t, list_top, dock),
                     _ => self.list(p, t, list_top, dock),
                 }
                 self.dock(p, t, dock, now);
@@ -1930,7 +2006,7 @@ impl Ui {
         let soft = self.clip_list(p, clip);
         let from = top - self.scroll;
         if self.player_count() > 0 || self.back_to_aux() {
-            Self::group_line(p, t, from + INSET, "Players");
+            Self::group_line(p, t, from + INSET, "Other players");
             let mut row_i = 0usize;
             if self.back_to_aux() {
                 let y = from + INSET + HEAD_ROW;
@@ -1977,7 +2053,10 @@ impl Ui {
                 self.add(clip_rect(row, clip), Act::Player(i));
             }
         }
-        let lists_top = INSET + self.players_block();
+        let lists_top = self.lists_top();
+        if self.playlists_heading() > 0.0 {
+            Self::group_line(p, t, from + INSET + self.players_block(), "Playlists");
+        }
         if let Some(n) = n {
             for i in 0..n {
                 let Some(pl) = self.playlist(i).cloned() else { break };
@@ -2131,7 +2210,7 @@ impl Ui {
             } else {
                 p.text(&(j + 1).to_string(), Font::Small, rect(EDGE - 6.0, y, SLOT + 12.0, SONG_ROW), t.faint, Align::Center, true);
             }
-            let extra = self.song_actions(p, t, clip, y, playable, Act::AddTrack(j), (pl.own || liked).then_some(Act::Remove(j)));
+            let extra = self.song_actions(p, t, clip, y, playable, Act::AddTrack(j), (pl.own || liked).then_some(Act::Remove(j)), Some(Act::QueueTrack(j)));
             Self::song_text(p, t, &tr, &tr.artists, y, false, extra);
             if playable && row.bottom > clip.top && row.top < clip.bottom {
                 self.add(clip_rect(row, clip), Act::Track(j));
@@ -2203,6 +2282,55 @@ impl Ui {
         self.scrollbar(p, t);
     }
 
+    /// Playlists and Queue, under the header.
+    fn tabs(&mut self, p: &Paint, t: &Theme, top: f32) {
+        let w = (WIDTH - INSET * 2.0) / 2.0;
+        for (i, (act, name)) in [(Act::Playlists, "Playlists"), (Act::Queue, "Queue")].into_iter().enumerate() {
+            let r = rect(INSET + i as f32 * w, top, w, TAB);
+            let on = (act == Act::Playlists && self.view == View::Main) || (act == Act::Queue && self.view == View::Queue);
+            self.button(p, t, r, act, true);
+            p.text(name, Font::Label, r, if on { t.text } else { t.muted }, Align::Center, true);
+            if on {
+                p.fill(rect(r.left + 24.0, r.bottom - 3.0, r.right - r.left - 48.0, 2.0), 1.0, t.accent, 1.0);
+            }
+        }
+    }
+
+    /// Now playing, then the songs Spotify will play next.
+    fn queue_list(&mut self, p: &Paint, t: &Theme, top: f32, bottom: f32) {
+        self.list_top = top;
+        self.list_height = (bottom - top).max(0.0);
+        self.keep_in_range();
+        if self.queue.loading && self.queue.items.is_empty() && self.queue.now.is_none() {
+            self.skeleton(p, t, top, bottom, true, true);
+            return;
+        }
+        if let Some(msg) = self.queue.msg.clone() {
+            self.note(p, t, &msg, top);
+            return;
+        }
+        let clip = rect(0.0, top, WIDTH, self.list_height);
+        let soft = self.clip_list(p, clip);
+        let from = top - self.scroll;
+        Self::group_line(p, t, from + INSET, "Next up");
+        if self.queue.items.is_empty() {
+            self.note(p, t, "Nothing in the queue. Add a song with the queue button.", top + HEAD_ROW);
+            p.unclip_soft(soft);
+            return;
+        }
+        for j in 0..self.queue.items.len() {
+            let y = from + INSET + HEAD_ROW + j as f32 * SONG_ROW;
+            if y + SONG_ROW < clip.top || y > clip.bottom {
+                continue;
+            }
+            let Some(tr) = self.queue.items.get(j).cloned() else { break };
+            let current = self.now.active && !tr.uri.is_empty() && tr.uri == self.now.uri;
+            self.found_row(p, t, clip, y, Act::QueueItem(j), &tr, &tr.artists, &tr.img, current);
+        }
+        p.unclip_soft(soft);
+        self.scrollbar(p, t);
+    }
+
     /// The line over a group of results.
     fn group_line(p: &Paint, t: &Theme, y: f32, name: &str) {
         p.text(name, Font::Label, rect(EDGE, y, WIDTH - EDGE * 2.0, HEAD_ROW), t.muted, Align::Left, true);
@@ -2255,7 +2383,12 @@ impl Ui {
             Act::Own(j) => Some(Act::AddOwn(j)),
             _ => None,
         };
-        let extra = add.map(|act| self.song_actions(p, t, clip, y, playable, act, None)).unwrap_or(0.0);
+        let queue = match a {
+            Act::Track(j) => Some(Act::QueueTrack(j)),
+            Act::Own(j) => Some(Act::QueueOwn(j)),
+            _ => None,
+        };
+        let extra = add.map(|act| self.song_actions(p, t, clip, y, playable, act, None, queue)).unwrap_or(0.0);
         Self::song_text(p, t, tr, under, y, current, extra);
         if playable {
             self.add(clip_rect(row, clip), a);
@@ -2265,7 +2398,7 @@ impl Ui {
     /// The + (and, on a playlist of the user's, remove) at the right of a song row. Returns the
     /// width they take from the song's text.
     #[allow(clippy::too_many_arguments)]
-    fn song_actions(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, add: Act, remove: Option<Act>) -> f32 {
+    fn song_actions(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, add: Act, remove: Option<Act>, queue: Option<Act>) -> f32 {
         if !playable {
             return 0.0;
         }
@@ -2284,6 +2417,14 @@ impl Ui {
         if r.bottom > clip.top && r.top < clip.bottom {
             self.button(p, t, r, add, true);
             p.icon(Icon::Plus, r.left + CTRL / 2.0, cy, ICON, if self.hot(add) { t.text } else { t.muted });
+        }
+        if let Some(act) = queue {
+            let r = icon_box(WIDTH - INSET - 8.0 - ICON / 2.0 - used, cy);
+            used += CTRL;
+            if r.bottom > clip.top && r.top < clip.bottom {
+                self.button(p, t, r, act, true);
+                p.icon(Icon::Queue, r.left + CTRL / 2.0, cy, ICON, if self.hot(act) { t.text } else { t.muted });
+            }
         }
         used
     }
