@@ -42,12 +42,6 @@ https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 
 ## Download
 
-This 0.8.0 copy is not on [GitHub Releases](https://github.com/rip-en/AuxPlayer/releases) yet, so there is no
-installer to download. Build it from source: [Building from source](docs/building.md). A debug copy with
-`AUX_PROFILE=local` sits beside an installed Aux and does not replace it.
-
-When a release is published:
-
 1. Download the `.exe` from the [latest release](https://github.com/rip-en/AuxPlayer/releases/latest).
 2. Open it. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. Windows shows
    this for apps from small developers that haven't paid for a code-signing certificate.
