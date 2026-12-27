@@ -38,6 +38,13 @@ $repo = 'rip-en/AuxPlayer'
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" }
 function Invoke-Git { $out = & git.exe -C $root @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" }; $out }
 function Invoke-Gh { $out = & gh.exe @args; if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed" }; $out }
+function Get-ReleaseRemote {
+    foreach ($name in (Invoke-Git remote)) {
+        $url = "$(Invoke-Git remote get-url $name)"
+        if ($url -match [regex]::Escape($repo)) { return $name }
+    }
+    throw "No git remote for $repo. Add one before releasing."
+}
 
 function Get-KeyPassword {
     $saved = "$KeyFile.dpapi"
@@ -97,11 +104,12 @@ Step "Checking that $tag can be released"
 if ((Invoke-Git branch --show-current) -ne 'main') { throw 'Switch to main first.' }
 if (Invoke-Git status --porcelain) { throw 'Uncommitted changes: commit them first.' }
 $head = Invoke-Git rev-parse HEAD
+$releaseRemote = Get-ReleaseRemote
 # A tag already on this commit is an earlier run of this release: keep it and finish the release.
 $resumeTag = $false
 if (-not $DryRun) {
-    Invoke-Git fetch -q origin --tags
-    if ($head -ne (Invoke-Git rev-parse origin/main)) { throw 'Local main differs from GitHub main: push or pull first.' }
+    Invoke-Git fetch -q $releaseRemote --tags
+    if ($head -ne (Invoke-Git rev-parse "$releaseRemote/main")) { throw 'Local main differs from GitHub main: push or pull first.' }
     $tagged = "$(& git.exe -C $root rev-parse -q --verify "refs/tags/$tag^{commit}")".Trim()
     if ($tagged -and $tagged -ne $head) { throw "Tag $tag is on another commit. Published tags never move: bump the version." }
     $resumeTag = [bool]$tagged
@@ -120,7 +128,7 @@ $previousKeys = $keys
 $latest = Invoke-ReleaseGh @('api', "repos/$repo/releases/latest", '--jq', '.tag_name')
 if ($latest.ExitCode -eq 0 -and $latest.Output.Trim() -and $latest.Output.Trim() -ne $tag) {
     $previousTag = $latest.Output.Trim()
-    Invoke-Git fetch -q origin --tags
+    Invoke-Git fetch -q $releaseRemote --tags
     $previousKeys = Get-ReleaseKeys ((Invoke-Git show "${previousTag}:app/src/update.rs") -join "`n")
     if (-not $previousKeys) { throw "No release key found in $previousTag's app\src\update.rs." }
 } elseif ($latest.ExitCode -ne 0 -and $latest.Error -notmatch '(?i)HTTP 404|not found|release not found') {
@@ -184,7 +192,7 @@ if ($DryRun) {
 # ---- Publish ----------------------------------------------------------------------------------
 
 Step "Tagging $tag"
-$null = Publish-ReleaseTag $root $tag $head "Aux $version"
+$null = Publish-ReleaseTag $root $tag $head "Aux $version" $releaseRemote
 
 Step 'Uploading a draft, checking it and publishing it'
 $files = @($exe, $sumsPath, $sigPath)

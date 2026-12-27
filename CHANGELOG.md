@@ -18,7 +18,6 @@ This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of th
 
 ### Changed
 
-- The README no longer sends people to a GitHub release that is not published yet.
 - README pictures show the 0.8.0 panel: Playlists and Queue tabs, Other players, pins, add, queue, remove, Black, and Version 0.8.0.
 
 ### Fixed

@@ -66,7 +66,7 @@ function Get-GitHubRelease([string]$Repo, [string]$Tag) {
 
 # Tags Commit as Tag and pushes it. A tag already on Commit is kept, so a re-run resumes; a tag on
 # any other commit stops the release, because published identity never moves.
-function Publish-ReleaseTag([string]$Root, [string]$Tag, [string]$Commit, [string]$Message) {
+function Publish-ReleaseTag([string]$Root, [string]$Tag, [string]$Commit, [string]$Message, [string]$RemoteName = 'origin') {
   $tagged = "$(& git -C $Root rev-parse -q --verify "refs/tags/$Tag^{commit}" 2>$null)".Trim()
   if ($tagged -and $tagged -ne $Commit) {
     throw "Tag $Tag already points at $tagged, not $Commit. Published tags never move: release a new version."
@@ -75,12 +75,12 @@ function Publish-ReleaseTag([string]$Root, [string]$Tag, [string]$Commit, [strin
     & git -C $Root tag -a $Tag -m $Message $Commit
     if ($LASTEXITCODE -ne 0) { throw "git tag $Tag failed." }
   }
-  $remote = "$(& git -C $Root ls-remote --tags origin "refs/tags/$Tag^{}")".Trim()
+  $remote = "$(& git -C $Root ls-remote --tags $RemoteName "refs/tags/$Tag^{}")".Trim()
   if ($remote -and -not $remote.StartsWith($Commit)) {
     throw "GitHub's tag $Tag points at another commit. Published tags never move: release a new version."
   }
   if (-not $remote) {
-    & git -C $Root push -q origin "refs/tags/$Tag"
+    & git -C $Root push -q $RemoteName "refs/tags/$Tag"
     if ($LASTEXITCODE -ne 0) { throw "Pushing tag $Tag failed." }
   }
   if ($tagged) { 'existing' } else { 'created' }
