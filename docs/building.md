@@ -4,7 +4,7 @@ You need [Rust](https://rustup.rs) (stable, MSVC) and Visual Studio Build Tools 
 Clone it into a folder with any name but `Aux`, which Windows reserves:
 
 ```powershell
-git clone https://github.com/ahizechi/Aux AuxPlayer
+git clone https://github.com/rip-en/AuxPlayer AuxPlayer
 ```
 
 Then in PowerShell, from the `app` folder:
@@ -89,7 +89,7 @@ taskbar and the real Spotify behave: the taskbar and Spotify are stand-ins.
   `HKEY_CURRENT_USER\Software\Aux`.
 - The taskbar player is a layered child window of the taskbar, the main one or another display's, that keeps to free
   space; the taskbar's buttons are found with UI Automation on a worker thread. A tray icon stands in when the taskbar can't host it.
-- Updates come from this repository's latest GitHub release, without GitHub's API. Every 10 minutes the app reads
+- Updates come from this fork's latest GitHub release (`rip-en/AuxPlayer`), without GitHub's API. Every 10 minutes the app reads
   where `github.com/<repo>/releases/latest` redirects; when that tag is newer it downloads the release's
   executable, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` together and installs it, so every release reaches every
   installed copy; clicking the version in Settings only checks sooner. The list must carry a valid ECDSA P-256
@@ -103,4 +103,5 @@ taskbar and the real Spotify behave: the taskbar and Spotify are stand-ins.
 Releases are built, signed and published from the maintainer's PC with `scripts\release.ps1`.
 It uploads to a draft release, checks the draft and only then publishes it, so a failed run leaves
 nothing public. Run it again to finish: a tag already on this commit is kept and the draft is
-filled again. A published release is never changed.
+filled again. A published release is never changed. The short version of that process is in
+[releasing.md](releasing.md).

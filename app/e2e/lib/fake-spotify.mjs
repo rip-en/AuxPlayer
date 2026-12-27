@@ -92,7 +92,7 @@ export const albums = (names, songs = 3) => names.map((name, i) => {
 
 /// What a sign-in from before Aux could add songs or list the liked ones allows (0.2.5 and older).
 export const OLD_SCOPE = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative';
-export const SCOPE = OLD_SCOPE + ' playlist-modify-public playlist-modify-private user-library-read';
+export const SCOPE = OLD_SCOPE + ' playlist-modify-public playlist-modify-private user-library-read user-library-modify';
 
 export async function startFakeSpotify({ certDir, clientId }) {
   const { key, cert, spkiHash } = certificate(certDir);
@@ -348,6 +348,27 @@ export async function startFakeSpotify({ certDir, clientId }) {
       if (Number(q.limit) > 50) return apiError(res, 400, 'Invalid limit');
       return send(res, 200, page(s.liked.map(t => ({ added_at: '2026-01-01T00:00:00Z', track: t })), offset, limit, 'me/tracks'));
     }
+    if (req.method === 'GET' && p === 'me/tracks/contains') {
+      if (!scopeOf(req).includes('user-library-read')) return apiError(res, 403, 'Insufficient client scope');
+      const ids = String(q.ids || '').split(',').filter(Boolean);
+      return send(res, 200, ids.map(id => s.liked.some(t => t.uri === `spotify:track:${id}` || t.uri.endsWith(`:${id}`))));
+    }
+    if ((req.method === 'PUT' || req.method === 'DELETE') && p === 'me/tracks') {
+      if (!scopeOf(req).includes('user-library-modify')) return apiError(res, 403, 'Insufficient client scope');
+      const ids = String(q.ids || '').split(',').filter(Boolean);
+      for (const id of ids) {
+        const uri = `spotify:track:${id}`;
+        if (req.method === 'PUT') {
+          if (!s.liked.some(t => t.uri === uri)) {
+            const found = Object.values(s.lib.tracks).flat().find(t => t.uri === uri) ?? s.after.find(t => t.uri === uri);
+            s.liked.unshift(found ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } });
+          }
+        } else {
+          s.liked = s.liked.filter(t => t.uri !== uri);
+        }
+      }
+      return send(res, 200, '');
+    }
     let m = /^playlists\/([^/]+)\/(items|tracks)$/.exec(p);
     if (req.method === 'GET' && m) {
       const list = s.lib.lists.find(l => l.id === m[1]);
@@ -364,10 +385,19 @@ export async function startFakeSpotify({ certDir, clientId }) {
       if (!list?.own) return apiError(res, 403, 'Forbidden');
       // Like Spotify, it adds a song again if asked to.
       for (const uri of json().uris) {
-        s.lib.tracks[list.id].push(s.after.find(t => t.uri === uri) ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } });
+        s.lib.tracks[list.id].push(s.after.find(t => t.uri === uri) ?? Object.values(s.lib.tracks).flat().find(t => t.uri === uri) ?? { name: uri, uri, duration_ms: 1000, artists: [], album: { images: [] } });
       }
       list.total = s.lib.tracks[list.id].length; list.version++;
       return send(res, 201, { snapshot_id: `${list.id}-v${list.version}` });
+    }
+    if (req.method === 'DELETE' && m && m[2] === 'tracks') {
+      const list = s.lib.lists.find(l => l.id === m[1]);
+      if (!scopeOf(req).includes('playlist-modify-private')) return apiError(res, 403, 'Insufficient client scope');
+      if (!list?.own) return apiError(res, 403, 'Forbidden');
+      const drop = new Set((json().tracks || []).map(t => t.uri));
+      s.lib.tracks[list.id] = s.lib.tracks[list.id].filter(t => !drop.has(t.uri));
+      list.total = s.lib.tracks[list.id].length; list.version++;
+      return send(res, 200, { snapshot_id: `${list.id}-v${list.version}` });
     }
     if (req.method === 'GET' && p === 'search') {
       // Development Mode apps get at most 10 (seen 2026-12-26).

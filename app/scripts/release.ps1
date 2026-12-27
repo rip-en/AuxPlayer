@@ -32,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 $app = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $app -Parent
 Set-Location $app
-$repo = 'ahizechi/Aux'
+$repo = 'rip-en/AuxPlayer'
 . (Join-Path $PSScriptRoot 'release-github.ps1')
 
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" }
@@ -112,15 +112,19 @@ if (-not $DryRun) {
     }
     if ($resumeTag) { Write-Host "Tag $tag is already on this commit: finishing that release." }
 }
-# The keys installed copies trust now: those of the latest release tag before this one (this
-# version's if none yet).
-$previousTag = $null
-try { $previousTag = & git.exe -C $root describe --tags --abbrev=0 --match 'v*' --exclude $tag HEAD 2>$null } catch { }
-if ($previousTag) {
-    $previousKeys = Get-ReleaseKeys ((Invoke-Git show "$($previousTag):app/src/update.rs") -join "`n")
+# The keys installed copies trust now: those of the latest published release of this repository.
+# Git tags inherited from another Aux are ignored, so the first release of this fork can use its
+# own key. With no published release yet, this version's keys are the ones that matter.
+$previousTag = 'this version'
+$previousKeys = $keys
+$latest = Invoke-ReleaseGh @('api', "repos/$repo/releases/latest", '--jq', '.tag_name')
+if ($latest.ExitCode -eq 0 -and $latest.Output.Trim() -and $latest.Output.Trim() -ne $tag) {
+    $previousTag = $latest.Output.Trim()
+    Invoke-Git fetch -q origin --tags
+    $previousKeys = Get-ReleaseKeys ((Invoke-Git show "${previousTag}:app/src/update.rs") -join "`n")
     if (-not $previousKeys) { throw "No release key found in $previousTag's app\src\update.rs." }
-} else {
-    $previousTag = 'this version'; $previousKeys = $keys
+} elseif ($latest.ExitCode -ne 0 -and $latest.Error -notmatch '(?i)HTTP 404|not found|release not found') {
+    throw "Could not read $repo's latest release: $($latest.Error.Trim())"
 }
 $password = Get-KeyPassword
 $private = Unprotect-ReleaseKey ([IO.File]::ReadAllBytes($KeyFile)) $password

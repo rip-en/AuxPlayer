@@ -11,7 +11,7 @@
 // for it); the refresh token only works with the app it was issued for.
 let clientId = '';
 const REDIRECT = 'http://127.0.0.1:8989/login';
-const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read';
+const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify';
 const DEVICE_NAME = 'Aux';
 // Spotify's own limit on a playlist's songs; also bounds the playlists list.
 const MAX_ITEMS = 10000;
@@ -91,6 +91,7 @@ async function finishSignIn(code, state, error) {
   // This loads the playlists again, and with them an open Liked Songs.
   await start();
   if (more && more.t === 'add') await addSong(more, true);
+  if (more && more.t === 'like') await likeSong(more);
 }
 // Whether a new access token belongs to the account Aux is signed in to.
 async function sameAccount(token) {
@@ -290,6 +291,59 @@ async function addSong(m, asked) {
     send({ t: 'added', ok: false, msg: '' });
   } catch (e) { log('add: ' + e.message); if (mine === session) send({ t: 'added', ok: false, msg: 'Couldn’t add that song. Try again.' }); }
 }
+async function removeSong(m) {
+  const mine = session;
+  try {
+    if (!may('playlist-modify-private') && m.id !== LIKED) {
+      if (!await askFor({ ...m, t: 'add' })) return;
+      send({ t: 'removed', ok: false, msg: '' });
+      return;
+    }
+    if (m.id === LIKED) {
+      const id = (m.uri || '').split(':').pop();
+      const r = await api('me/tracks?ids=' + encodeURIComponent(id), { method: 'DELETE' });
+      if (mine !== session) return;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      send({ ...m, t: 'removed', ok: true });
+      return;
+    }
+    const r = await api(`playlists/${m.id}/tracks`, { method: 'DELETE', body: JSON.stringify({ tracks: [{ uri: m.uri }] }) });
+    const j = await r.json().catch(() => ({}));
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ ...m, t: 'removed', ok: true, snapshot: j.snapshot_id || '' });
+  } catch (e) { log('remove: ' + e.message); if (mine === session) send({ t: 'removed', ok: false, msg: 'Couldn’t remove that song. Try again.' }); }
+}
+async function likeSong(m) {
+  const mine = session;
+  try {
+    if (!may('user-library-modify')) {
+      if (!await askFor({ ...m, t: 'like' })) return;
+      send({ t: 'likedSong', ok: false, msg: '' });
+      return;
+    }
+    const id = (m.uri || '').split(':').pop();
+    const r = await api('me/tracks?ids=' + encodeURIComponent(id), { method: m.on ? 'PUT' : 'DELETE' });
+    if (mine !== session) return;
+    if (r.status === 403) {
+      if (!await askFor({ ...m, t: 'like' })) return;
+      send({ t: 'likedSong', ok: false, msg: '' });
+      return;
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'likedSong', ok: true, on: !!m.on, uri: m.uri });
+  } catch (e) { log('like: ' + e.message); if (mine === session) send({ t: 'likedSong', ok: false, msg: 'Couldn’t update Liked Songs. Try again.' }); }
+}
+async function likedNow(m) {
+  const mine = session;
+  try {
+    if (!may('user-library-read') || !m.uri) { send({ t: 'likedNow', uri: m.uri, on: false }); return; }
+    const id = m.uri.split(':').pop();
+    const r = await apiJson('me/tracks/contains?ids=' + encodeURIComponent(id));
+    if (mine !== session) return;
+    send({ t: 'likedNow', uri: m.uri, on: Array.isArray(r) && r[0] === true });
+  } catch (e) { log('likedNow: ' + e.message); }
+}
 
 // ---- Player ------------------------------------------------------------------------------------
 async function start() {
@@ -457,9 +511,13 @@ async function cmd(m) {
       case 'code': await finishSignIn(m.code, m.state, m.error); break;
       case 'signOut': signOut(); break;
       case 'playlists': loadPlaylists(); break;
+      case 'state': sendState(lastState); break;
       case 'tracks': loadTracks(m.id); break;
       case 'search': search(m.n, m.q); break;
       case 'add': await addSong(m); break;
+      case 'remove': await removeSong(m); break;
+      case 'like': await likeSong(m); break;
+      case 'likedNow': await likedNow(m); break;
       case 'liked': await askFor(m); break;
       case 'play': {
         // With shuffle, the app gives a random song to start on: Spotify itself always starts with

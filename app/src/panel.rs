@@ -100,6 +100,24 @@ pub enum Act {
     AddSong,
     /// Open a playlist's songs.
     Playlist(usize),
+    /// Pin or unpin a playlist.
+    Pin(usize),
+    /// Control the Windows media player in this row.
+    Player(usize),
+    /// Stop controlling another player and return to Aux's own Spotify player.
+    Aux,
+    /// Add the song in this row to a playlist.
+    AddTrack(usize),
+    /// Add a song found in one of the user's playlists to another playlist.
+    AddOwn(usize),
+    /// Add the song playing to a chosen playlist.
+    AddNow,
+    /// The playlist chosen on the add-to-playlist screen.
+    Pick(usize),
+    /// Like or unlike the song playing.
+    Like,
+    /// Remove the song in this row from the open playlist.
+    Remove(usize),
     Back,
     PlayAll,
     ShuffleAll,
@@ -151,7 +169,7 @@ impl Act {
 
     /// A list row: the arrow keys move between these.
     fn row(self) -> bool {
-        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_))
+        matches!(self, Act::Playlist(_) | Act::Track(_) | Act::Own(_) | Act::Player(_) | Act::Pick(_) | Act::Aux)
     }
 
     /// The control's id for screen readers (MSAA child id): stable while the list changes.
@@ -160,6 +178,12 @@ impl Act {
             Act::Playlist(i) => 100_000 + i as i32,
             Act::Track(i) => 200_000 + i as i32,
             Act::Own(i) => 300_000 + i as i32,
+            Act::Player(i) => 400_000 + i as i32,
+            Act::Pin(i) => 500_000 + i as i32,
+            Act::AddTrack(i) => 600_000 + i as i32,
+            Act::AddOwn(i) => 610_000 + i as i32,
+            Act::Pick(i) => 700_000 + i as i32,
+            Act::Remove(i) => 800_000 + i as i32,
             Act::Theme(i) => 200 + i as i32,
             Act::Accent(i) => 300 + i as i32,
             Act::Shortcut(i) => 400 + i as i32,
@@ -195,6 +219,9 @@ impl Act {
             Act::ClearSearch => 29,
             Act::AllOwn => 30,
             Act::Shortcuts => 31,
+            Act::AddNow => 32,
+            Act::Like => 33,
+            Act::Aux => 34,
             // Not one of the controls: the flyout itself.
             Act::ScrollBar => 0,
         }
@@ -260,6 +287,49 @@ pub struct Playlist {
     pub img: String,
     /// Spotify's mark for this version of the playlist: another one means its songs changed.
     pub snapshot: String,
+}
+
+/// An open Windows media player, as the SMTC engine lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Player {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub artists: String,
+    pub img: String,
+    pub paused: bool,
+}
+
+impl Player {
+    pub fn lines(&self) -> (String, String) {
+        let title = if self.title.is_empty() { self.name.clone() } else { self.title.clone() };
+        let sub = if self.artists.is_empty() { self.name.clone() } else { format!("{} \u{00B7} {}", self.name, self.artists) };
+        (title, sub)
+    }
+}
+
+/// What the controlled player lets be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Can {
+    pub toggle: bool,
+    pub prev: bool,
+    pub next: bool,
+    pub seek: bool,
+    pub shuffle: bool,
+    pub repeat: bool,
+    pub volume: bool,
+}
+
+impl Can {
+    pub fn all() -> Can {
+        Can { toggle: true, prev: true, next: true, seek: true, shuffle: true, repeat: true, volume: true }
+    }
+}
+
+impl Default for Can {
+    fn default() -> Self {
+        Can::all()
+    }
 }
 
 /// Whether a playlist address is the user's Liked Songs, which plays like a playlist but isn't one.
@@ -432,6 +502,7 @@ const SEARCH_THIS: &str = "Search this playlist";
 const SEARCHING: &str = "Searching";
 const NO_SONGS: &str = "No songs found.";
 
+#[derive(Clone)]
 pub struct Playing {
     pub active: bool,
     pub paused: bool,
@@ -500,6 +571,8 @@ pub enum View {
     Settings,
     /// The user's own keyboard shortcuts, opened from Settings.
     Shortcuts,
+    /// Choosing a playlist to add a song to.
+    Pick,
 }
 
 /// The choices in Settings, as last read or set.
@@ -507,7 +580,7 @@ pub enum View {
 pub struct Flags {
     pub startup: bool,
     pub keys: bool,
-    /// 0 follows Windows, 1 light, 2 dark.
+    /// 0 follows Windows, 1 light, 2 dark, 3 black.
     pub theme: u8,
     /// An index into `gfx::ACCENTS`.
     pub accent: usize,
@@ -524,6 +597,22 @@ pub struct Ui {
     pub remembered: bool,
     pub playlists: Option<Vec<Playlist>>,
     pub playlists_msg: Option<String>,
+    /// Other programs Windows is listing as media players.
+    pub players: Option<Vec<Player>>,
+    /// The Windows player the dock is controlling, when it isn't Aux's own Spotify player.
+    pub following: Option<String>,
+    /// Aux's own Spotify player, kept while the dock is following another player.
+    pub own: Playing,
+    /// Playlist ids pinned to the top, in pin order.
+    pub pinned: Vec<String>,
+    /// The song waiting for a playlist on the Pick screen.
+    pub adding_song: Option<Track>,
+    /// Where the Pick screen was opened from.
+    pub pick_from: View,
+    /// Whether the song playing is in Liked Songs; None until Spotify says.
+    pub liked: Option<bool>,
+    /// What the controlled Windows player can do. All true for Aux's own Spotify player.
+    pub can: Can,
     /// The account's Spotify plan as Spotify names it ("premium", "free"), once known.
     pub plan: String,
     pub tracks: HashMap<String, Tracks>,
@@ -599,6 +688,14 @@ impl Ui {
             remembered,
             playlists: None,
             playlists_msg: None,
+            players: None,
+            following: None,
+            own: Playing::default(),
+            pinned: crate::store::pinned(),
+            adding_song: None,
+            pick_from: View::Main,
+            liked: None,
+            can: Can::all(),
             plan: String::new(),
             tracks: HashMap::new(),
             search: Search::default(),
@@ -657,7 +754,82 @@ impl Ui {
     /// Whether the flyout shows the playlists and the player (rather than the sign-in screen):
     /// signed in, or expected to be (a stored sign-in while the player starts or is offline).
     pub fn library(&self) -> bool {
-        self.signed_in() || (self.remembered && matches!(self.status, Status::Starting | Status::Failed))
+        self.signed_in()
+            || (self.remembered && matches!(self.status, Status::Starting | Status::Failed))
+            || self.player_count() > 0
+    }
+
+    pub fn player_count(&self) -> usize {
+        self.players.as_ref().map_or(0, |p| p.len())
+    }
+
+    pub fn player(&self, i: usize) -> Option<&Player> {
+        self.players.as_ref().and_then(|p| p.get(i))
+    }
+
+    /// Whether the Players list offers a row back to Aux's own Spotify player.
+    pub fn back_to_aux(&self) -> bool {
+        self.following_other() && (self.signed_in() || self.remembered)
+    }
+
+    /// Height of the players block on the main list, including its heading.
+    fn players_block(&self) -> f32 {
+        let n = self.player_count() + usize::from(self.back_to_aux());
+        if n == 0 { 0.0 } else { HEAD_ROW + n as f32 * SONG_ROW }
+    }
+
+    /// Whether the other player on the dock can do `a`. Aux's own Spotify player can do all of them.
+    fn allows(&self, a: Act) -> bool {
+        if !self.following_other() {
+            return true;
+        }
+        match a {
+            Act::Toggle => self.can.toggle,
+            Act::Prev => self.can.prev,
+            Act::Next => self.can.next,
+            Act::Seek => self.can.seek,
+            Act::Shuffle => self.can.shuffle,
+            Act::Repeat => self.can.repeat,
+            Act::Volume | Act::Mute | Act::VolumeMenu => self.can.volume,
+            _ => true,
+        }
+    }
+
+    pub fn following_other(&self) -> bool {
+        self.following.is_some()
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.iter().any(|p| p == id)
+    }
+
+    /// Liked Songs first, then pinned playlists, then the rest in Spotify's order.
+    pub fn sort_playlists(&mut self) {
+        let Some(lists) = self.playlists.as_mut() else { return };
+        let pinned = self.pinned.clone();
+        lists.sort_by(|a, b| {
+            let rank = |p: &Playlist| {
+                if is_liked(&p.uri) {
+                    (0usize, 0usize)
+                } else if let Some(i) = pinned.iter().position(|id| id == &p.id) {
+                    (1, i)
+                } else {
+                    (2, 0)
+                }
+            };
+            rank(a).cmp(&rank(b))
+        });
+    }
+
+    /// Playlists the Pick screen offers: the user's own, and Liked Songs.
+    pub fn pick_lists(&self) -> Vec<usize> {
+        self.playlists
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, p)| p.own || is_liked(&p.uri))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Act> {
@@ -717,7 +889,11 @@ impl Ui {
     fn rows(&self) -> Vec<Act> {
         let playable = |t: &Track| !t.uri.is_empty();
         match self.view {
-            View::Main => (0..self.playlists.as_ref().map_or(0, |l| l.len())).map(Act::Playlist).collect(),
+            View::Main => self.back_to_aux().then_some(Act::Aux).into_iter()
+                .chain((0..self.player_count()).map(Act::Player))
+                .chain((0..self.playlists.as_ref().map_or(0, |l| l.len())).map(Act::Playlist))
+                .collect(),
+            View::Pick => (0..self.pick_lists().len()).map(Act::Pick).collect(),
             View::Playlist(_) => (0..self.song_rows()).map(|r| self.song_at(r)).filter(|&j| self.song(j).is_some_and(|s| playable(s.0))).map(Act::Track).collect(),
             View::Search => {
                 let s = &self.search;
@@ -732,7 +908,10 @@ impl Ui {
     fn row_place(&self, a: Act) -> Option<(f32, f32)> {
         let nth = |n: usize| (INSET + n as f32 * SONG_ROW, SONG_ROW);
         match (a, self.view) {
-            (Act::Playlist(i), _) => Some((INSET + i as f32 * ROW, ROW)),
+            (Act::Aux, _) => Some((INSET + HEAD_ROW, SONG_ROW)),
+            (Act::Player(i), _) => Some((INSET + HEAD_ROW + (i + usize::from(self.back_to_aux())) as f32 * SONG_ROW, SONG_ROW)),
+            (Act::Playlist(i), _) => Some((INSET + self.players_block() + i as f32 * ROW, ROW)),
+            (Act::Pick(i), _) => Some((INSET + i as f32 * ROW, ROW)),
             (Act::Own(j), _) => Some((self.search.parts().0 + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Track(j), View::Search) => Some((self.search.parts().2 + j as f32 * SONG_ROW, SONG_ROW)),
             (Act::Track(j), _) if self.sifted() => self.search.hits.iter().position(|&h| h == j).map(nth),
@@ -827,7 +1006,7 @@ impl Ui {
             && match self.view {
                 View::Main | View::Search => true,
                 View::Playlist(_) => !self.open_songs().is_empty(),
-                View::Settings | View::Shortcuts => false,
+                View::Settings | View::Shortcuts | View::Pick => false,
             }
     }
 
@@ -938,6 +1117,11 @@ impl Ui {
         self.now.active && self.now.ctx == pl.uri && !tr.uri.is_empty() && tr.uri == self.now.uri
     }
 
+    /// The song in row `j` of the list open, cloned for actions that outlive the borrow.
+    pub fn song_track(&self, j: usize) -> Option<(Track, bool)> {
+        self.song(j).map(|(t, p)| (t.clone(), p))
+    }
+
     /// The song in row `j` of the list open, and whether it is the one playing.
     fn song(&self, j: usize) -> Option<(&Track, bool)> {
         let now = &self.now;
@@ -1006,6 +1190,36 @@ impl Ui {
             Act::Mute => (s("Mute"), Toggle(self.muted_from.is_some()), None),
             Act::VolumeMenu => (s("Volume"), Menu(self.vol_open), Some(percent)),
             Act::AddSong => (format!("Add to {}", self.add_to().map_or("playlist", |p| &p.name)), Button, None),
+            Act::AddNow => (s("Add to a playlist"), Button, None),
+            Act::Like => (s(if self.liked == Some(true) { "Unlike" } else { "Like" }), Toggle(self.liked == Some(true)), None),
+            Act::Pin(i) => {
+                let Some(pl) = self.playlist(i) else { return (s("Pin"), Button, None) };
+                (format!("{} {}", if self.is_pinned(&pl.id) { "Unpin" } else { "Pin" }, pl.name), Toggle(self.is_pinned(&pl.id)), None)
+            }
+            Act::Player(i) => {
+                let Some(pl) = self.player(i) else { return (s("Player"), Button, None) };
+                let (title, sub) = pl.lines();
+                let playing = if self.following.as_deref() == Some(pl.id.as_str()) { ", playing" } else { "" };
+                (format!("{title}, {sub}{playing}"), Button, None)
+            }
+            Act::Aux => (s("Aux, your Spotify playlists"), Button, None),
+            Act::AddTrack(j) => {
+                let Some((tr, _)) = self.song(j) else { return (s("Add to a playlist"), Button, None) };
+                (format!("Add {} to a playlist", tr.name), Button, None)
+            }
+            Act::AddOwn(j) => {
+                let Some((_, tr)) = self.search.own.get(j).and_then(|o| self.own_song(o)) else { return (s("Add to a playlist"), Button, None) };
+                (format!("Add {} to a playlist", tr.name), Button, None)
+            }
+            Act::Pick(i) => {
+                let Some(&at) = self.pick_lists().get(i) else { return (s("Playlist"), Button, None) };
+                let Some(pl) = self.playlist(at) else { return (s("Playlist"), Button, None) };
+                (format!("Add to {}", pl.name), Button, None)
+            }
+            Act::Remove(j) => {
+                let Some((tr, _)) = self.song(j) else { return (s("Remove"), Button, None) };
+                (format!("Remove {}", tr.name), Button, None)
+            }
             Act::Playlist(i) => {
                 let Some(pl) = self.playlist(i) else { return (s("Playlist"), Button, None) };
                 let mut name = pl.name.clone();
@@ -1043,7 +1257,7 @@ impl Ui {
             Act::ClearSearch => (s("Clear search"), Button, None),
             Act::Settings => (s("Settings"), Button, None),
             Act::Theme(i) => {
-                let name = ["System theme", "Light theme", "Dark theme"][i.min(2) as usize];
+                let name = ["System theme", "Light theme", "Dark theme", "Black theme"][i.min(3) as usize];
                 (s(name), Choice(self.flags.theme == i), None)
             }
             Act::Accent(i) => {
@@ -1082,6 +1296,7 @@ impl Ui {
         match self.view {
             View::Settings => "Aux settings",
             View::Shortcuts => "Aux keyboard shortcuts",
+            View::Pick => "Add to a playlist",
             View::Playlist(_) => "Aux playlist",
             View::Search => "Aux search",
             View::Main => "Aux",
@@ -1242,7 +1457,12 @@ impl Ui {
 
     fn content_height(&self) -> f32 {
         match self.view {
-            View::Main => self.playlists.as_ref().map_or(0.0, |p| p.len() as f32 * ROW + INSET * 2.0),
+            View::Main => {
+                let lists = self.playlists.as_ref().map_or(0.0, |p| p.len() as f32 * ROW);
+                let sign = if !self.signed_in() && !self.remembered { ROW } else { 0.0 };
+                self.players_block() + lists + sign + INSET * 2.0
+            }
+            View::Pick => self.pick_lists().len() as f32 * ROW + INSET * 2.0,
             View::Playlist(_) if self.sifted() && self.search.hits.is_empty() => 0.0,
             View::Playlist(_) => self.song_rows() as f32 * SONG_ROW + INSET * 2.0,
             View::Search if self.search.looked.is_empty() => 0.0,
@@ -1415,6 +1635,9 @@ impl Ui {
         if self.view == View::Search && !lib {
             self.view = View::Main;
         }
+        if self.view == View::Pick && self.adding_song.is_none() {
+            self.view = self.pick_from;
+        }
         let top = HEADER + 1.0;
         let bottom = self.viewport;
         match self.view {
@@ -1427,6 +1650,11 @@ impl Ui {
                 self.header_back(p, t, SHORTCUTS);
                 self.header_line(p, t);
                 self.shortcut_rows(p, t, top);
+            }
+            View::Pick => {
+                self.header_back(p, t, "Add to a playlist");
+                self.header_line(p, t);
+                self.pick(p, t, top, bottom);
             }
             _ if !lib => {
                 // The screen itself says what is happening, so the header has no status.
@@ -1441,7 +1669,7 @@ impl Ui {
                     View::Playlist(i) if !self.sifting => self.header_songs(p, t, i),
                     View::Playlist(_) => self.header_search(p, t),
                     View::Search => self.header_search(p, t),
-                    _ => self.header_main(p, t, "Playlists", true),
+                    _ => self.header_main(p, t, if self.signed_in() || self.remembered { "Playlists" } else { "Players" }, true),
                 }
                 self.header_line(p, t);
                 let mut list_top = top;
@@ -1531,7 +1759,7 @@ impl Ui {
         p.text(title, Font::Strong, rect(EDGE, 0.0, 120.0, HEADER), t.text, Align::Left, true);
         let gear = icon_box(ROW_END - ICON / 2.0, HEADER / 2.0);
         let mut first = gear;
-        if self.library() {
+        if self.signed_in() || self.remembered {
             first = rect(gear.left - CTRL, gear.top, CTRL, CTRL);
             self.button(p, t, first, Act::Search, true);
             p.icon(Icon::Search, first.left + CTRL / 2.0, HEADER / 2.0, ICON, if self.hot(Act::Search) { t.text } else { t.muted });
@@ -1682,36 +1910,160 @@ impl Ui {
         self.list_top = top;
         self.list_height = (bottom - top).max(0.0);
         self.keep_in_range();
-        let Some(n) = self.playlists.as_ref().map(|l| l.len()) else {
+        let signed = self.signed_in() || self.remembered;
+        let n = self.playlists.as_ref().map(|l| l.len());
+        if n.is_none() && self.player_count() == 0 && signed {
             if let Some(msg) = self.playlists_msg.clone() {
                 self.note(p, t, &msg, top);
             } else if self.status == Status::Failed {
-                // The banner above says why.
                 self.note(p, t, "No playlists loaded yet.", top);
             } else {
                 self.skeleton(p, t, top, bottom, false, true);
             }
             return;
-        };
-        if n == 0 {
+        }
+        if n == Some(0) && self.player_count() == 0 {
             self.note(p, t, "No playlists yet. Make one in Spotify.", top);
             return;
         }
         let clip = rect(0.0, top, WIDTH, self.list_height);
         let soft = self.clip_list(p, clip);
-        let first = ((self.scroll - INSET) / ROW).floor().max(0.0) as usize;
-        let last = (((self.scroll + self.list_height) / ROW).ceil() as usize + 1).min(n);
-        for i in first..last {
-            let Some(pl) = self.playlist(i).cloned() else { break };
-            let y = top + INSET + i as f32 * ROW - self.scroll;
+        let from = top - self.scroll;
+        if self.player_count() > 0 || self.back_to_aux() {
+            Self::group_line(p, t, from + INSET, "Players");
+            let mut row_i = 0usize;
+            if self.back_to_aux() {
+                let y = from + INSET + HEAD_ROW;
+                if y + SONG_ROW >= clip.top && y <= clip.bottom {
+                    let row = rect(INSET, y, WIDTH - INSET * 2.0, SONG_ROW);
+                    self.wash(p, t, row, Act::Aux);
+                    let cover = rect(EDGE, y + (SONG_ROW - SLOT) / 2.0, SLOT, SLOT);
+                    p.fill(cover, R_SMALL, t.track, t.solid);
+                    p.icon(Icon::Note, cover.left + SLOT / 2.0, y + SONG_ROW / 2.0, 14.0, t.faint);
+                    p.text("Aux", Font::Body, rect(TEXT_X, y + 5.5, WIDTH - TEXT_X - EDGE, 17.0), t.text, Align::Left, true);
+                    p.text("Your Spotify playlists", Font::Small, rect(TEXT_X, y + 22.5, WIDTH - TEXT_X - EDGE, 16.0), t.muted, Align::Left, true);
+                    self.add(clip_rect(row, clip), Act::Aux);
+                }
+                row_i = 1;
+            }
+            for i in 0..self.player_count() {
+                let Some(pl) = self.player(i).cloned() else { break };
+                let y = from + INSET + HEAD_ROW + (i + row_i) as f32 * SONG_ROW;
+                if y + SONG_ROW < clip.top || y > clip.bottom {
+                    continue;
+                }
+                let row = rect(INSET, y, WIDTH - INSET * 2.0, SONG_ROW);
+                self.wash(p, t, row, Act::Player(i));
+                let cover = rect(EDGE, y + (SONG_ROW - SLOT) / 2.0, SLOT, SLOT);
+                match self.image(p, &pl.img, SLOT) {
+                    Some(b) => p.image(&b, cover, R_SMALL),
+                    None => {
+                        p.fill(cover, R_SMALL, t.track, t.solid);
+                        p.icon(Icon::Note, cover.left + SLOT / 2.0, y + SONG_ROW / 2.0, 14.0, t.faint);
+                    }
+                }
+                let (title, sub) = pl.lines();
+                let bars = self.following.as_deref() == Some(pl.id.as_str());
+                let right = WIDTH - INSET - 8.0;
+                let side = if bars {
+                    p.icon(Icon::Bars, right - 6.0, y + SONG_ROW / 2.0, 12.0, t.accent_text);
+                    12.0
+                } else {
+                    0.0
+                };
+                let tw = right - side - 12.0 - TEXT_X;
+                p.text(&title, Font::Body, rect(TEXT_X, y + 5.5, tw, 17.0), t.text, Align::Left, true);
+                p.text(&sub, Font::Small, rect(TEXT_X, y + 22.5, tw, 16.0), t.muted, Align::Left, true);
+                self.add(clip_rect(row, clip), Act::Player(i));
+            }
+        }
+        let lists_top = INSET + self.players_block();
+        if let Some(n) = n {
+            for i in 0..n {
+                let Some(pl) = self.playlist(i).cloned() else { break };
+                let y = from + lists_top + i as f32 * ROW;
+                if y + ROW < clip.top || y > clip.bottom {
+                    continue;
+                }
+                let row = rect(INSET, y, WIDTH - INSET * 2.0, ROW);
+                self.wash(p, t, row, Act::Playlist(i));
+                let cover = rect(EDGE, y + (ROW - SLOT) / 2.0, SLOT, SLOT);
+                match self.image(p, &pl.img, SLOT) {
+                    Some(b) => p.image(&b, cover, R_SMALL),
+                    None => {
+                        p.fill(cover, R_SMALL, t.track, t.solid);
+                        if is_liked(&pl.uri) {
+                            p.icon(Icon::Heart, cover.left + SLOT / 2.0, y + ROW / 2.0, ICON, t.muted);
+                        } else if pl.img.is_empty() {
+                            p.icon(Icon::Note, cover.left + SLOT / 2.0, y + ROW / 2.0, 14.0, t.faint);
+                        }
+                    }
+                }
+                let playing = !self.following_other() && self.now.active && self.now.ctx == pl.uri;
+                let liked = is_liked(&pl.uri);
+                let pin = icon_box(row.right - 8.0 - ICON / 2.0, y + ROW / 2.0);
+                let pinned = self.is_pinned(&pl.id);
+                let right = if liked { row.right - 8.0 } else { pin.left - 4.0 };
+                let side = if playing {
+                    p.icon(Icon::Bars, right - 6.0, y + ROW / 2.0, 12.0, t.accent_text);
+                    12.0
+                } else if pl.count >= 0 {
+                    let c = thousands(pl.count as u64);
+                    let w = p.g.measure(&c, Font::Small, 100.0).0.ceil();
+                    p.text(&c, Font::Small, rect(right - w - 2.0, y, w + 2.0, ROW), t.faint, Align::Right, true);
+                    w
+                } else {
+                    0.0
+                };
+                p.text(&pl.name, Font::Body, rect(TEXT_X, y, right - side - 12.0 - TEXT_X, ROW), t.text, Align::Left, true);
+                self.add(clip_rect(row, clip), Act::Playlist(i));
+                if !liked {
+                    self.button(p, t, pin, Act::Pin(i), true);
+                    let ink = if pinned { t.accent_text } else if self.hot(Act::Pin(i)) { t.text } else { t.faint };
+                    p.icon(Icon::Pin, pin.left + CTRL / 2.0, y + ROW / 2.0, 14.0, ink);
+                }
+            }
+        } else if signed && self.player_count() > 0 {
+            self.skeleton(p, t, top + lists_top, bottom, false, true);
+        }
+        if !signed {
+            let y = from + lists_top + n.unwrap_or(0) as f32 * ROW;
             let row = rect(INSET, y, WIDTH - INSET * 2.0, ROW);
-            self.wash(p, t, row, Act::Playlist(i));
+            self.wash(p, t, row, Act::SignIn);
+            p.text("Sign in to Spotify", Font::Body, rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, ROW), t.text, Align::Left, true);
+            if row.bottom > clip.top && row.top < clip.bottom {
+                self.add(clip_rect(row, clip), Act::SignIn);
+            }
+        }
+        p.unclip_soft(soft);
+        self.scrollbar(p, t);
+    }
+
+    /// Playlists a song can be added to.
+    fn pick(&mut self, p: &Paint, t: &Theme, top: f32, bottom: f32) {
+        self.list_top = top;
+        self.list_height = (bottom - top).max(0.0);
+        self.keep_in_range();
+        let lists = self.pick_lists();
+        if lists.is_empty() {
+            self.note(p, t, "Make a playlist in Spotify, then add songs to it here.", top);
+            return;
+        }
+        let clip = rect(0.0, top, WIDTH, self.list_height);
+        let soft = self.clip_list(p, clip);
+        for (row_i, &i) in lists.iter().enumerate() {
+            let Some(pl) = self.playlist(i).cloned() else { break };
+            let y = top + INSET + row_i as f32 * ROW - self.scroll;
+            if y + ROW < clip.top || y > clip.bottom {
+                continue;
+            }
+            let row = rect(INSET, y, WIDTH - INSET * 2.0, ROW);
+            self.wash(p, t, row, Act::Pick(row_i));
             let cover = rect(EDGE, y + (ROW - SLOT) / 2.0, SLOT, SLOT);
             match self.image(p, &pl.img, SLOT) {
                 Some(b) => p.image(&b, cover, R_SMALL),
                 None => {
                     p.fill(cover, R_SMALL, t.track, t.solid);
-                    // No cover at all (an empty playlist), rather than one still on its way.
                     if is_liked(&pl.uri) {
                         p.icon(Icon::Heart, cover.left + SLOT / 2.0, y + ROW / 2.0, ICON, t.muted);
                     } else if pl.img.is_empty() {
@@ -1719,25 +2071,8 @@ impl Ui {
                     }
                 }
             }
-            let playing = self.now.active && self.now.ctx == pl.uri;
-            let right = row.right - 8.0;
-            let side = if playing {
-                p.icon(Icon::Bars, right - 6.0, y + ROW / 2.0, 12.0, t.accent_text);
-                12.0
-            } else if pl.count >= 0 {
-                let c = thousands(pl.count as u64);
-                let w = p.g.measure(&c, Font::Small, 100.0).0.ceil();
-                p.text(&c, Font::Small, rect(right - w - 2.0, y, w + 2.0, ROW), t.faint, Align::Right, true);
-                w
-            } else {
-                0.0
-            };
-            let tx = TEXT_X;
-            // One accent mark per row: the bars; the name stays in the text colour.
-            p.text(&pl.name, Font::Body, rect(tx, y, right - side - 12.0 - tx, ROW), t.text, Align::Left, true);
-            if row.bottom > clip.top && row.top < clip.bottom {
-                self.add(clip_rect(row, clip), Act::Playlist(i));
-            }
+            p.text(&pl.name, Font::Body, rect(TEXT_X, y, WIDTH - TEXT_X - EDGE, ROW), t.text, Align::Left, true);
+            self.add(clip_rect(row, clip), Act::Pick(row_i));
         }
         p.unclip_soft(soft);
         self.scrollbar(p, t);
@@ -1796,7 +2131,8 @@ impl Ui {
             } else {
                 p.text(&(j + 1).to_string(), Font::Small, rect(EDGE - 6.0, y, SLOT + 12.0, SONG_ROW), t.faint, Align::Center, true);
             }
-            Self::song_text(p, t, &tr, &tr.artists, y, false);
+            let extra = self.song_actions(p, t, clip, y, playable, Act::AddTrack(j), (pl.own || liked).then_some(Act::Remove(j)));
+            Self::song_text(p, t, &tr, &tr.artists, y, false, extra);
             if playable && row.bottom > clip.top && row.top < clip.bottom {
                 self.add(clip_rect(row, clip), Act::Track(j));
             }
@@ -1807,8 +2143,8 @@ impl Ui {
 
     /// A song row's name, the line `under` it and its length, with the bars in place of the length
     /// when `bars`.
-    fn song_text(p: &Paint, t: &Theme, tr: &Track, under: &str, y: f32, bars: bool) {
-        let right = WIDTH - INSET - 8.0;
+    fn song_text(p: &Paint, t: &Theme, tr: &Track, under: &str, y: f32, bars: bool, extra: f32) {
+        let right = WIDTH - INSET - 8.0 - extra;
         let side = if bars {
             p.icon(Icon::Bars, right - 6.0, y + SONG_ROW / 2.0, 12.0, t.accent_text);
             12.0
@@ -1914,10 +2250,42 @@ impl Ui {
                 }
             }
         }
-        Self::song_text(p, t, tr, under, y, current);
+        let add = match a {
+            Act::Track(j) => Some(Act::AddTrack(j)),
+            Act::Own(j) => Some(Act::AddOwn(j)),
+            _ => None,
+        };
+        let extra = add.map(|act| self.song_actions(p, t, clip, y, playable, act, None)).unwrap_or(0.0);
+        Self::song_text(p, t, tr, under, y, current, extra);
         if playable {
             self.add(clip_rect(row, clip), a);
         }
+    }
+
+    /// The + (and, on a playlist of the user's, remove) at the right of a song row. Returns the
+    /// width they take from the song's text.
+    #[allow(clippy::too_many_arguments)]
+    fn song_actions(&mut self, p: &Paint, t: &Theme, clip: D2D_RECT_F, y: f32, playable: bool, add: Act, remove: Option<Act>) -> f32 {
+        if !playable {
+            return 0.0;
+        }
+        let mut used = 0.0;
+        let cy = y + SONG_ROW / 2.0;
+        if let Some(act) = remove {
+            let r = icon_box(WIDTH - INSET - 8.0 - ICON / 2.0 - used, cy);
+            used += CTRL;
+            if r.bottom > clip.top && r.top < clip.bottom {
+                self.button(p, t, r, act, true);
+                p.icon(Icon::Clear, r.left + CTRL / 2.0, cy, 14.0, if self.hot(act) { t.text } else { t.muted });
+            }
+        }
+        let r = icon_box(WIDTH - INSET - 8.0 - ICON / 2.0 - used, cy);
+        used += CTRL;
+        if r.bottom > clip.top && r.top < clip.bottom {
+            self.button(p, t, r, add, true);
+            p.icon(Icon::Plus, r.left + CTRL / 2.0, cy, ICON, if self.hot(add) { t.text } else { t.muted });
+        }
+        used
     }
 
     /// Clips to the list: on glass it fades out at both ends instead of being cut off.
@@ -1997,8 +2365,24 @@ impl Ui {
         // The speaker's icon ends on the right edge, like the counts in the list.
         let speaker = icon_box(right - ICON / 2.0, cy);
         let tx = cover.right + 10.0;
-        let plus = self.add_to().is_some().then(|| rect(speaker.left - CTRL, speaker.top, CTRL, CTRL));
-        let tw = plus.unwrap_or(speaker).left - 6.0 - tx;
+        let spotify = live && !self.following_other() && self.now.uri.starts_with("spotify:track:");
+        let mut edge = speaker.left;
+        let plus = self.add_to().is_some().then(|| {
+            let r = rect(edge - CTRL, speaker.top, CTRL, CTRL);
+            edge = r.left;
+            r
+        });
+        let add_now = (spotify && plus.is_none()).then(|| {
+            let r = rect(edge - CTRL, speaker.top, CTRL, CTRL);
+            edge = r.left;
+            r
+        });
+        let like = spotify.then(|| {
+            let r = rect(edge - CTRL, speaker.top, CTRL, CTRL);
+            edge = r.left;
+            r
+        });
+        let tw = edge - 6.0 - tx;
         let ty = if sub.is_empty() { cy - 8.5 } else { cy - 17.0 };
         p.text(title, Font::BodyMedium, rect(tx, ty, tw, 17.0), t.text, Align::Left, true);
         p.text(sub, Font::Small, rect(tx, cy + 1.0, tw, 16.0), t.muted, Align::Left, true);
@@ -2007,6 +2391,17 @@ impl Ui {
             let ink = if self.adding { t.muted.mix(t.dock, 0.55) } else if self.hot(Act::AddSong) { t.text } else { t.muted };
             p.icon(Icon::Plus, r.left + CTRL / 2.0, cy, ICON, ink);
         }
+        if let Some(r) = add_now {
+            self.button(p, t, r, Act::AddNow, !self.adding);
+            let ink = if self.adding { t.muted.mix(t.dock, 0.55) } else if self.hot(Act::AddNow) { t.text } else { t.muted };
+            p.icon(Icon::Plus, r.left + CTRL / 2.0, cy, ICON, ink);
+        }
+        if let Some(r) = like {
+            self.button(p, t, r, Act::Like, true);
+            let on = self.liked == Some(true);
+            let ink = if on { t.accent_text } else if self.hot(Act::Like) { t.text } else { t.muted };
+            p.icon(Icon::Heart, r.left + CTRL / 2.0, cy, ICON, ink);
+        }
         let vol = match self.drag {
             Some((Act::Volume, v)) => v,
             _ => self.volume,
@@ -2014,14 +2409,15 @@ impl Ui {
         if self.vol_open && !self.hot(Act::VolumeMenu) {
             wash(p, t, speaker, false);
         }
-        self.button(p, t, speaker, Act::VolumeMenu, true);
-        let ink = if self.vol_open || self.hot(Act::VolumeMenu) { t.text } else { t.muted };
+        let can_vol = self.allows(Act::VolumeMenu);
+        self.button(p, t, speaker, Act::VolumeMenu, can_vol);
+        let ink = if !can_vol { t.muted.mix(t.dock, 0.55) } else if self.vol_open || self.hot(Act::VolumeMenu) { t.text } else { t.muted };
         p.icon(if vol <= 0.001 { Icon::Mute } else { Icon::Volume }, speaker.left + CTRL / 2.0, cy, ICON, ink);
 
         // 2. Seek: the bar across the full width, the time so far and the song's length under it.
         // It can be clicked or dragged; under the pointer it shows its handle.
         let sy = cover.bottom + 14.0;
-        let timed = live && dur > 0.0;
+        let timed = live && dur > 0.0 && self.allows(Act::Seek);
         let pos = match self.drag {
             Some((Act::Seek, v)) => v as f64 * dur,
             _ => self.now.position(now),
@@ -2048,23 +2444,26 @@ impl Ui {
         // Shuffle and repeat: when on, the accent and a dot under the icon.
         let repeat = if self.now.repeat == 2 { Icon::RepeatOne } else { Icon::Repeat };
         for (cx, act, icon, on) in [(first, Act::Shuffle, Icon::Shuffle, self.now.shuffle), (last, Act::Repeat, repeat, self.now.repeat > 0)] {
-            self.button(p, t, icon_box(cx, cy), act, live);
-            let on = live && on;
+            let on_btn = live && self.allows(act);
+            self.button(p, t, icon_box(cx, cy), act, on_btn);
+            let on = on_btn && on;
             p.icon(icon, cx, cy, ICON, if on { t.accent_text } else { off(t.muted) });
             if on {
                 p.circle(cx, cy + 12.0, 1.5, t.accent_text, 1.0);
             }
         }
         for (cx, act, icon) in [(mid - gap, Act::Prev, Icon::Prev), (mid + gap, Act::Next, Icon::Next)] {
-            self.button(p, t, icon_box(cx, cy), act, live);
-            p.icon(icon, cx, cy, ICON, off(t.text));
+            let on_btn = live && self.allows(act);
+            self.button(p, t, icon_box(cx, cy), act, on_btn);
+            p.icon(icon, cx, cy, ICON, if on_btn { off(t.text) } else { t.text.mix(t.dock, 0.55) });
         }
-        let fill = if live { self.solid(t, t.dock, Act::Toggle) } else { t.text.mix(t.dock, 0.55) };
+        let can_play = live && self.allows(Act::Toggle);
+        let fill = if can_play { self.solid(t, t.dock, Act::Toggle) } else { t.text.mix(t.dock, 0.55) };
         // The one round control.
         p.circle(mid, cy, PLAY / 2.0, fill, 1.0);
         let glyph = if live && !self.now.paused { Icon::Pause } else { Icon::Play };
         p.icon(glyph, mid, cy, 14.0, t.dock);
-        if live {
+        if can_play {
             self.add(play, Act::Toggle);
         }
     }
@@ -2080,12 +2479,14 @@ impl Ui {
             _ => self.volume,
         };
         let mute = icon_box(r.left + INSET + CTRL / 2.0, cy);
-        self.button(p, t, mute, Act::Mute, true);
+        self.button(p, t, mute, Act::Mute, self.allows(Act::Mute));
         p.icon(if vol <= 0.001 { Icon::Mute } else { Icon::Volume }, mute.left + CTRL / 2.0, cy, ICON, if self.hot(Act::Mute) { t.text } else { t.muted });
         let (v0, v1) = (mute.right + 6.0, r.right - 12.0 - 30.0 - 6.0);
         self.vol_bar = (v0, v1);
         self.slider(p, t, (v0, v1), cy, vol.clamp(0.0, 1.0), true);
-        self.add(rect(v0 - 6.0, cy - 10.0, v1 - v0 + 12.0, 20.0), Act::Volume);
+        if self.allows(Act::Volume) {
+            self.add(rect(v0 - 6.0, cy - 10.0, v1 - v0 + 12.0, 20.0), Act::Volume);
+        }
         let level = format!("{}%", (vol.clamp(0.0, 1.0) * 100.0).round() as u32);
         p.text(&level, Font::Tiny, rect(r.right - 12.0 - 30.0, cy - 7.0, 30.0, 14.0), t.faint, Align::Right, true);
     }
@@ -2187,12 +2588,12 @@ impl Ui {
         let mut y = top + ((room - rows) / 2.0).max(INSET).round();
         let label = |s: &str, y: f32, w: f32| p.text(s, Font::Body, rect(EDGE, y, w, SET_ROW), t.text, Align::Left, true);
 
-        // Theme: the three words, the chosen one on a soft pill; no boxed track.
-        label("Theme", y, 100.0);
-        let names = ["System", "Light", "Dark"];
-        let widths: Vec<f32> = names.iter().map(|n| p.g.measure(n, Font::Label, 100.0).0.ceil() + 16.0).collect();
+        // Theme: the four words, the chosen one on a soft pill; no boxed track.
+        label("Theme", y, 72.0);
+        let names = ["System", "Light", "Dark", "Black"];
+        let widths: Vec<f32> = names.iter().map(|n| p.g.measure(n, Font::Label, 100.0).0.ceil() + 12.0).collect();
         // The last word ends on the margin; its pill, like every hover fill, reaches 8 past it.
-        const GAP: f32 = 4.0;
+        const GAP: f32 = 2.0;
         let mut x = ROW_END + 8.0 - widths.iter().sum::<f32>() - GAP * 2.0;
         for (i, (name, w)) in names.iter().zip(&widths).enumerate() {
             let r = rect(x, y + (SET_ROW - 28.0) / 2.0, *w, 28.0);

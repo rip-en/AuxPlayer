@@ -2,11 +2,15 @@
 
 **Your Spotify playlists, liked songs and search, right on the Windows taskbar.**
 
-[![Downloads](https://raw.githubusercontent.com/ahizechi/Aux/badges/downloads.svg)](https://github.com/ahizechi/Aux/releases)
+[![Downloads](https://raw.githubusercontent.com/rip-en/AuxPlayer/badges/downloads.svg)](https://github.com/rip-en/AuxPlayer/releases)
 
 Aux plays your Spotify playlists from a small player on the taskbar, so you don't need the Spotify app open. Pick a
 playlist or search for a song, then play, pause, skip, seek, shuffle and repeat from the taskbar or the panel above it.
-It uses Spotify's own web player, so it plays what your Premium account plays.
+It uses Spotify's own web player, so it plays what your Premium account plays. Open Windows media players, such as
+the Spotify app, a browser or VLC, show above your playlists so you can control those from the taskbar too.
+
+This is a fork of [ahizechi/Aux](https://github.com/ahizechi/Aux), with playlist tools and other-player control added.
+Installed copies of this fork update from this repository.
 
 https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 
@@ -27,13 +31,14 @@ https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 ## What you need
 
 - Windows 10 or 11.
-- **Spotify Premium.** Spotify's web player only plays for Premium accounts.
+- **Spotify Premium**, if you want Aux to play your playlists. Spotify's web player only plays for Premium accounts.
+  Other Windows players can be controlled without signing in.
 - A free **Spotify app** of your own, made on Spotify's developer site. Aux walks you through it the first time you
   sign in, and it takes a couple of minutes. [Why?](#why-do-i-need-my-own-spotify-app)
 
 ## Download
 
-1. Download the `.exe` from the [latest release](https://github.com/ahizechi/Aux/releases/latest).
+1. Download the `.exe` from the [latest release](https://github.com/rip-en/AuxPlayer/releases/latest).
 2. Open it. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. Windows shows
    this for apps from small developers that haven't paid for a code-signing certificate.
 3. Aux installs itself, adds itself to the Start menu and appears on the taskbar. You can delete the file you
@@ -70,6 +75,11 @@ was written), and each of them needs Premium. Or they can make their own app the
 - **Play a playlist:** click it to open it, then click the play or shuffle icon at the top, or click a song.
   Spotify only lists the songs of playlists you made yourself; you can still play or shuffle any other playlist.
   The bars icon marks the playlist playing, and the back arrow takes you to your playlists.
+- **Pin a playlist:** click the pin on a playlist to keep it at the top of the list, under Liked Songs. The pin stays
+  after Aux restarts.
+- **Other players:** Windows media players that are open, such as the Spotify app, a browser or VLC, show above your
+  playlists. Click one to control it from the taskbar. To go back to Aux's own Spotify player, click **Aux** under
+  Players, or play a playlist.
 - **Search:** click the magnifying glass at the top of the panel, or just start typing. On your playlists it looks
   through the songs in Liked Songs and the playlists you made, then all of Spotify. A song of yours plays from its
   playlist, which carries on after it; a song from Spotify plays from its album. Inside a playlist it looks through
@@ -78,18 +88,20 @@ was written), and each of them needs Premium. Or they can make their own app the
   drag the progress bar to jump, and click the speaker for the volume.
 - **Liked Songs:** they come first in the list, and play and shuffle like a playlist. If you signed in before Aux had
   them, open Liked Songs and click **Allow in browser** to see the songs. You can play them without that.
-- **Add a song to your playlist:** when a playlist of yours ends, Spotify carries on with songs it picks. Click the
-  **+** beside the speaker to add the one playing to the end of that playlist. If you signed in before Aux had this
-  button, your browser asks once whether Aux may change your playlists.
+- **Add a song to a playlist:** click **+** on a song, or beside the speaker, then pick the playlist. When a playlist
+  of yours ends, Spotify carries on with songs it picks; **+** beside the speaker still adds the one playing. If you
+  signed in before Aux had this, your browser asks once whether Aux may change your playlists.
+- **Like or remove a song:** the heart likes or unlikes the song playing. In a playlist of yours, remove takes that
+  song off the playlist.
 - **On the taskbar:** previous, play or pause and next work without opening the panel. With nothing playing, the
   play button starts the playlist you played last. Drag the player to move it along the taskbar, or onto another
   display's taskbar. For that, turn on **Show my taskbar on all displays** in Windows' Settings, under Personalisation,
   Taskbar, Taskbar behaviours. If that display is unplugged, the player waits on the main taskbar.
-- **Keyboard:** your keyboard's media keys work while Aux is signed in. You can also pick keys of your own for play or
+- **Keyboard:** your keyboard's media keys work while Aux is signed in, or while it is controlling another player. You can also pick keys of your own for play or
   pause, next, previous and the volume, in **Settings**, **Shortcuts**. In the panel, **Tab** moves between
   controls, **Enter** or **Space** presses one, the arrow keys move through lists and adjust the progress bar and
   volume, and **Esc** goes back or closes the panel. Screen readers can read the panel and the player on the taskbar.
-- **Settings** (the sliders button at the top): choose a light or dark look and a colour, then tick or untick:
+- **Settings** (the sliders button at the top): choose System, Light, Dark or Black, and a colour, then tick or untick:
   - **Cover colour:** the panel takes its colours from the cover of the song playing, in place of the colour you chose.
   - **Glass:** the whole panel is a sheet of glass, with your desktop showing softly through it. To do this Aux takes a
     picture of the screen behind the panel as it opens. It is only ever in memory, and is gone when the panel closes.
@@ -106,8 +118,8 @@ is playing. To check straight away, open **Settings** and click the version numb
 
 ## Privacy
 
-Aux talks only to Spotify and, to check for updates, to this repository on GitHub. It doesn't collect anything about
-you.
+Aux talks to Spotify, to Windows' own media controls for other players, and, to check for updates, to this repository
+on GitHub. It doesn't collect anything about you.
 
 - Your Spotify sign-in is kept by Windows in Credential Manager on your PC.
 - Music plays through Spotify's own web player inside Aux, the same player as on open.spotify.com. Aux never sees
@@ -153,19 +165,21 @@ under **User Management**.
 
 Spotify's own player reported the error, and usually goes on to the next song by itself. Try the same song at
 [open.spotify.com](https://open.spotify.com) in Microsoft Edge. If it fails there too, the cause is Spotify, your
-connection or your PC rather than Aux. If it plays there, [report it](https://github.com/ahizechi/Aux/issues) with the
+connection or your PC rather than Aux. If it plays there, [report it](https://github.com/rip-en/AuxPlayer/issues) with the
 last lines of `playback.log`: press **Win + R** and paste `%LOCALAPPDATA%\AuxPlayer` to find it. The lines name the songs
 that failed.
 
-Something else not working? [Report it here](https://github.com/ahizechi/Aux/issues). If you've found a
+Something else not working? [Report it here](https://github.com/rip-en/AuxPlayer/issues). If you've found a
 security problem, please follow [SECURITY.md](SECURITY.md) instead of posting it publicly.
 
-Developers: see [building from source](docs/building.md).
+Developers: see [building from source](docs/building.md) and [making a release](docs/releasing.md).
 
 ## Licence
 
 Aux is free and open source under the [MIT licence](LICENSE). It uses the [Geist](https://vercel.com/font) font
-under the [SIL Open Font License](app/assets/Geist-OFL.txt).
+under the [SIL Open Font License](app/assets/Geist-OFL.txt). Original Aux is by
+[ahizechi](https://github.com/ahizechi/Aux). Other-player control and the black theme follow ideas from
+[Aux-Universal](https://github.com/brunooyb/Aux-Universal).
 
 Aux isn't made, endorsed or supported by Spotify. Spotify is a trademark of Spotify AB. It's for personal,
 non-commercial use, under Spotify's [Developer Terms](https://developer.spotify.com/terms).

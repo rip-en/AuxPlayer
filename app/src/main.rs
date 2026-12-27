@@ -19,7 +19,9 @@ mod look;
 mod panel;
 #[cfg(debug_assertions)]
 mod preview;
+mod buttons;
 mod shortcuts;
+mod smtc;
 mod store;
 mod update;
 mod updating;
@@ -46,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use gfx::{Gfx, Paint, Surface, Theme};
 use json::Value;
-use panel::{Act, Found, Playlist, Status, Track, Tracks, Ui, View};
+use panel::{Act, Can, Found, Player, Playlist, Status, Track, Tracks, Ui, View};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_ENGINE: u32 = WM_APP + 2;
@@ -60,6 +62,8 @@ pub const WM_BUTTONS: u32 = WM_APP + 6;
 const WM_QUIT_APP: u32 = WM_APP + 7;
 /// An update check finished (main window).
 const WM_UPDATED: u32 = WM_APP + 8;
+/// Messages from the Windows media-controls engine (other players).
+const WM_SMTC: u32 = WM_APP + 9;
 /// To the flyout, debug builds only: the colour it draws at a pixel (x and y in lParam), after
 /// drawing afresh when wParam is 1.
 #[cfg(debug_assertions)]
@@ -234,7 +238,7 @@ fn debug_log(s: &str) {
 /// The flyout's theme from the Settings choices, and whether the taskbar is light (the widget
 /// always matches the taskbar it sits on).
 fn read_theme(flags: &panel::Flags) -> (Theme, bool) {
-    (Theme::new(store::dark(flags.theme), flags.accent), store::taskbar_light())
+    (Theme::chosen(flags.theme, flags.accent), store::taskbar_light())
 }
 
 /// Applies a change of theme or accent (from Settings or from Windows) to the flyout and widget.
@@ -475,11 +479,13 @@ fn show_panel(app: &mut App) {
         engine::send("{\"t\":\"playlists\"}".into());
     }
     know_songs(app);
+    smtc::send("{\"t\":\"watch\",\"on\":true}".into());
     sync_tick(app);
     invalidate(app.panel);
 }
 
 fn hide_panel(app: &mut App) {
+    smtc::send("{\"t\":\"watch\",\"on\":false}".into());
     app.canvas = None; // released while hidden, and the picture of the screen with it
     app.ui.sheet = None;
     app.ui.drop_bitmaps();
@@ -1276,6 +1282,7 @@ fn random_start(pl: &Playlist, songs: Option<&Tracks>) -> Option<usize> {
 
 /// Asks the page to play a playlist.
 fn play(app: &mut App, playlist: &str, from: From) {
+    leave_other(app);
     drop_jump(app);
     let from = match from {
         From::Index(i) => format!("\"offset\":{i}"),
@@ -1448,7 +1455,170 @@ extern "system" fn band_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
 
 fn flush_images(app: &mut App) {
     for (url, size) in std::mem::take(&mut app.ui.want) {
-        engine::send(format!("{{\"t\":\"image\",\"key\":{},\"url\":{},\"size\":{size}}}", js(&url), js(&url)));
+        if url.starts_with("http") {
+            engine::send(format!("{{\"t\":\"image\",\"key\":{},\"url\":{},\"size\":{size}}}", js(&url), js(&url)));
+        } else {
+            smtc::send(format!("{{\"t\":\"image\",\"key\":{},\"size\":{size}}}", js(&url)));
+        }
+    }
+}
+
+fn smtc_wanted() -> bool {
+    // e2e copies stay off the real media sessions. A debug copy with another profile, such as
+    // AUX_PROFILE=local, still lists the other players.
+    !store::profile_suffix().starts_with("-e2e")
+}
+
+fn start_smtc(app: &mut App) {
+    if smtc_wanted() {
+        smtc::start(app.main, WM_SMTC);
+    }
+}
+
+fn on_smtc(app: &mut App, raw: &str) {
+    let Some(v) = json::parse(raw) else { return };
+    match text(&v, "t").as_str() {
+        "players" => {
+            let player = |p: &Value| Player {
+                id: text(p, "id"),
+                name: text(p, "name"),
+                title: text(p, "title"),
+                artists: text(p, "artists"),
+                img: text(p, "img"),
+                paused: v_flag(p, "paused"),
+            };
+            let players: Vec<Player> = v.get("items").map(|a| a.array()).unwrap_or(&[]).iter().map(player).collect();
+            if !players.iter().map(|p| &p.id).eq(app.ui.players.iter().flatten().map(|p| &p.id)) {
+                app.ui.hover = None;
+                app.ui.pressed = None;
+            }
+            if let Some(id) = &app.ui.following {
+                if !players.iter().any(|p| p.id == *id) {
+                    app.ui.following = None;
+                    app.ui.can = Can::all();
+                }
+            }
+            app.ui.players = Some(players);
+            now_changed(app);
+        }
+        "state" => {
+            // Signed in, Aux's own Spotify player owns the dock until a Windows player is chosen.
+            if app.ui.following.is_none() && app.ui.signed_in() {
+                return;
+            }
+            let active = v.get("active").and_then(Value::bool).unwrap_or(false);
+            if !active {
+                if app.ui.following_other() {
+                    app.ui.now = panel::Playing::default();
+                    app.ui.following = None;
+                    app.ui.can = Can::all();
+                    now_changed(app);
+                }
+                return;
+            }
+            let ctx = text(&v, "ctx");
+            app.ui.following = Some(ctx.clone());
+            let can = |k: &str| v.get("can").is_some_and(|c| c.get(k).and_then(Value::bool).unwrap_or(false));
+            app.ui.can = Can {
+                toggle: can("toggle"),
+                prev: can("prev"),
+                next: can("next"),
+                seek: can("seek"),
+                shuffle: can("shuffle"),
+                repeat: can("repeat"),
+                volume: can("volume"),
+            };
+            let n = &mut app.ui.now;
+            n.active = true;
+            n.paused = v.get("paused").and_then(Value::bool).unwrap_or(true);
+            n.pos_ms = v.get("pos").and_then(Value::f64).unwrap_or(0.0);
+            n.dur_ms = v.get("dur").and_then(Value::f64).unwrap_or(0.0);
+            n.at = Instant::now();
+            n.shuffle = v.get("shuffle").and_then(Value::bool).unwrap_or(false);
+            n.repeat = v.get("repeat").and_then(Value::f64).unwrap_or(0.0) as u8;
+            n.ctx = ctx;
+            n.name = text(&v, "name");
+            n.artists = text(&v, "artists");
+            n.uri = text(&v, "uri");
+            n.img = text(&v, "img");
+            now_changed(app);
+        }
+        "image" => {
+            let key = text(&v, "key");
+            let size = v.get("size").and_then(Value::u64).filter(|s| *s <= panel::COVER_MAX as u64).unwrap_or(0) as u32;
+            let px = v.get("px").and_then(Value::str).and_then(update::base64).unwrap_or_default();
+            if let Some(img) = app.ui.images.get_mut(&key) {
+                if size > 0 && px.len() == (size * size * 4) as usize {
+                    img.size = size;
+                    img.px = px;
+                    img.bmp = None;
+                    img.failed = None;
+                    invalidate(app.panel);
+                }
+            }
+        }
+        "volume" => {
+            if app.ui.following_other() {
+                if let Some(vol) = v.get("v").and_then(Value::f64) {
+                    app.ui.volume = vol as f32;
+                    invalidate(app.panel);
+                }
+            }
+        }
+        "error" => toast(app, text(&v, "msg")),
+        "engineFailed" => toast(app, text(&v, "msg")),
+        _ => {}
+    }
+}
+
+fn v_flag(v: &Value, k: &str) -> bool {
+    v.get(k).and_then(Value::bool).unwrap_or(false) || v.get(k).and_then(Value::f64) == Some(1.0)
+}
+
+fn open_pick(app: &mut App, song: Track) {
+    if song.uri.is_empty() {
+        return;
+    }
+    app.ui.adding_song = Some(song);
+    app.ui.pick_from = app.ui.view;
+    app.ui.main_scroll = app.ui.scroll;
+    app.ui.scroll_to(0.0);
+    app.ui.view = View::Pick;
+}
+
+fn leave_other(app: &mut App) {
+    if app.ui.following.take().is_some() {
+        app.ui.can = Can::all();
+        app.ui.now = panel::Playing::default();
+    }
+}
+
+/// Stops controlling another Windows player and puts Aux's own Spotify player back on the dock.
+fn return_to_aux(app: &mut App) {
+    if !app.ui.following_other() {
+        return;
+    }
+    app.ui.following = None;
+    app.ui.can = Can::all();
+    app.ui.now = app.ui.own.clone();
+    engine::send("{\"t\":\"state\"}".into());
+    now_changed(app);
+}
+
+/// Whether the other player currently on the dock can do `a`. Aux's own Spotify player can do all of them.
+fn other_can(app: &App, a: Act) -> bool {
+    if !app.ui.following_other() {
+        return true;
+    }
+    match a {
+        Act::Toggle => app.ui.can.toggle,
+        Act::Prev => app.ui.can.prev,
+        Act::Next => app.ui.can.next,
+        Act::Seek => app.ui.can.seek,
+        Act::Shuffle => app.ui.can.shuffle,
+        Act::Repeat => app.ui.can.repeat,
+        Act::Volume | Act::Mute | Act::VolumeMenu => app.ui.can.volume,
+        _ => true,
     }
 }
 
@@ -1501,7 +1671,10 @@ fn on_engine(app: &mut App, raw: &str) {
                     app.ui.playlists = None;
                     app.ui.tracks.clear();
                     end_search(app);
+                    app.ui.following = None;
+                    app.ui.can = Can::all();
                     app.ui.now = panel::Playing::default();
+                    app.ui.own = panel::Playing::default();
                     app.ui.adding = false;
                     app.playlists_at = None;
                 }
@@ -1549,6 +1722,7 @@ fn on_engine(app: &mut App, raw: &str) {
             let (more, msg) = match text(&v, "more").as_str() {
                 "add" => (auth::More::AddSongs, "Allow adding songs in your browser"),
                 "liked" => (auth::More::LikedSongs, "Allow liked songs in your browser"),
+                "like" => (auth::More::Like, "Allow liking songs in your browser"),
                 _ => return auth::provide_url(&url),
             };
             if auth::begin_more(app.main, WM_AUTH, &store::client_id(), &url, more) {
@@ -1557,6 +1731,51 @@ fn on_engine(app: &mut App, raw: &str) {
                 open_in_browser(&url);
             } else {
                 toast(app, format!("Another program is using {}.", auth::ADDR));
+            }
+        }
+        "removed" => {
+            if v.get("ok").and_then(Value::bool) == Some(true) {
+                let id = text(&v, "id");
+                let uri = text(&v, "uri");
+                if let Some(t) = app.ui.tracks.get_mut(&id) {
+                    t.items.retain(|s| s.uri != uri);
+                    app.ui.look();
+                }
+                let name = app.ui.playlists.as_mut().and_then(|l| l.iter_mut().find(|p| p.id == id)).map(|p| {
+                    if p.count > 0 {
+                        p.count -= 1;
+                    }
+                    let snap = text(&v, "snapshot");
+                    if !snap.is_empty() {
+                        p.snapshot = snap;
+                    }
+                    p.name.clone()
+                });
+                if let Some(name) = name {
+                    toast(app, format!("Removed from {name}"));
+                }
+            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                toast(app, msg);
+            }
+            invalidate(app.panel);
+        }
+        "likedSong" => {
+            if v.get("ok").and_then(Value::bool) == Some(true) {
+                let on = v.get("on").and_then(Value::bool).unwrap_or(false);
+                app.ui.liked = Some(on);
+                toast(app, if on { "Liked" } else { "Removed from Liked Songs" });
+                if let Some(pl) = app.ui.playlists.as_ref().and_then(|l| l.iter().find(|p| panel::is_liked(&p.uri))) {
+                    app.ui.tracks.remove(&pl.id);
+                }
+            } else if let Some(msg) = v.get("msg").and_then(Value::str).filter(|m| !m.is_empty()) {
+                toast(app, msg);
+            }
+            invalidate(app.panel);
+        }
+        "likedNow" => {
+            if text(&v, "uri") == app.ui.now.uri {
+                app.ui.liked = v.get("on").and_then(Value::bool);
+                invalidate(app.panel);
             }
         }
         "added" => {
@@ -1612,6 +1831,7 @@ fn on_engine(app: &mut App, raw: &str) {
                             app.ui.tracks.remove(&p.id);
                         }
                     }
+                    app.ui.sort_playlists();
                     app.ui.playlists_msg = None;
                     // The last playlist takes its current name and cover, and is forgotten once it
                     // is no longer in the library.
@@ -1686,6 +1906,9 @@ fn on_engine(app: &mut App, raw: &str) {
             invalidate(app.panel);
         }
         "state" => {
+            if app.ui.following_other() {
+                return;
+            }
             if app.ahead.at.is_some_and(|t| t.elapsed() > AHEAD_FOR) {
                 app.ahead = Ahead::default();
             }
@@ -1737,6 +1960,12 @@ fn on_engine(app: &mut App, raw: &str) {
                 tidy_art(app);
             }
             remember_last(app);
+            app.ui.own = app.ui.now.clone();
+            if app.ui.now.active && app.ui.now.uri.starts_with("spotify:track:") {
+                engine::send(format!("{{\"t\":\"likedNow\",\"uri\":{}}}", js(&app.ui.now.uri)));
+            } else {
+                app.ui.liked = None;
+            }
             now_changed(app);
         }
         // A command failed; the page sends the real state next, which replaces any guess.
@@ -1832,7 +2061,7 @@ fn stop_engine(app: &mut App) {
 /// The app takes the media keys while signed in, unless they are switched off in Settings, and the
 /// user's own shortcuts.
 fn sync_keys(app: &mut App) {
-    let on = app.ui.signed_in();
+    let on = app.ui.signed_in() || app.ui.following_other() || app.ui.player_count() > 0;
     keys::set_live(on && app.ui.flags.keys);
     app.ui.shortcuts.sync(app.main, on);
 }
@@ -1905,6 +2134,9 @@ fn open_in_browser(url: &str) {
 }
 
 fn act(app: &mut App, a: Act) {
+    if !other_can(app, a) {
+        return;
+    }
     if matches!(a, Act::Toggle | Act::SignOut) {
         drop_jump(app);
     }
@@ -1931,6 +2163,17 @@ fn act(app: &mut App, a: Act) {
             app.ui.status = Status::Starting;
             start_engine(app);
         }
+        Act::Toggle if app.ui.following_other() => {
+            smtc::send("{\"t\":\"toggle\"}".into());
+            if n.active {
+                let pos = n.position(Instant::now());
+                let now = &mut app.ui.now;
+                now.pos_ms = pos;
+                now.at = Instant::now();
+                now.paused = !now.paused;
+                sync_tick(app);
+            }
+        }
         Act::Toggle => {
             engine::send("{\"t\":\"toggle\"}".into());
             if n.active {
@@ -1945,12 +2188,24 @@ fn act(app: &mut App, a: Act) {
         }
         // Early in a song, previous goes to the song before; later it may restart this one, so
         // only the first case is shown ahead of Spotify.
+        Act::Prev if app.ui.following_other() => smtc::send("{\"t\":\"prev\"}".into()),
+        Act::Next if app.ui.following_other() => smtc::send("{\"t\":\"next\"}".into()),
         Act::Prev if n.active && n.position(Instant::now()) >= 3000.0 && app.skip_to.is_none() => {
             engine::send("{\"t\":\"prev\"}".into());
         }
         Act::Prev if n.active => skip(app, -1),
         Act::Next if n.active => skip(app, 1),
         // Shown at once and sent as the value shown, so the app alone decides what comes next.
+        Act::Shuffle if app.ui.following_other() => {
+            let on = !n.shuffle;
+            app.ui.now.shuffle = on;
+            smtc::send(format!("{{\"t\":\"shuffle\",\"on\":{on}}}"));
+        }
+        Act::Repeat if app.ui.following_other() => {
+            let mode = (n.repeat + 1) % 3;
+            app.ui.now.repeat = mode;
+            smtc::send(format!("{{\"t\":\"repeat\",\"mode\":{mode}}}"));
+        }
         Act::Shuffle if n.active => {
             let on = !n.shuffle;
             app.ui.now.shuffle = on;
@@ -2017,6 +2272,11 @@ fn act(app: &mut App, a: Act) {
             typed(app);
             caret_moved(app);
         }
+        Act::Back if app.ui.view == View::Pick => {
+            app.ui.adding_song = None;
+            app.ui.view = app.ui.pick_from;
+            app.ui.scroll_to(app.ui.main_scroll);
+        }
         Act::Back if app.ui.view == View::Shortcuts => {
             stop_recording(app);
             app.ui.view = View::Settings;
@@ -2056,8 +2316,8 @@ fn act(app: &mut App, a: Act) {
             app.ui.view = View::Settings;
         }
         Act::Theme(i) => {
-            app.ui.flags.theme = i;
-            store::set_u32("Theme", i as u32);
+            app.ui.flags.theme = i.min(3);
+            store::set_u32("Theme", i.min(3) as u32);
             apply_theme(app);
         }
         Act::Accent(i) => {
@@ -2109,6 +2369,7 @@ fn act(app: &mut App, a: Act) {
             let _ = std::fs::remove_file(store::data_dir().join(PLAYBACK_LOG));
             app.last = None;
             app.ui.remembered = false;
+            leave_other(app);
             engine::send("{\"t\":\"signOut\"}".into());
         }
         Act::Cancel => {
@@ -2149,6 +2410,98 @@ fn act(app: &mut App, a: Act) {
             app.ui.focus = app.ui.keyboard.then_some(Act::Own(panel::OWN_SHOWN));
             app.ui.reveal_focus();
         }
+        Act::Aux => return_to_aux(app),
+        Act::Pin(i) => {
+            if app.ui.playlist(i).is_some_and(|p| panel::is_liked(&p.uri)) {
+                return;
+            }
+            if let Some(id) = app.ui.playlist(i).map(|p| p.id.clone()) {
+                if let Some(at) = app.ui.pinned.iter().position(|p| p == &id) {
+                    app.ui.pinned.remove(at);
+                } else {
+                    app.ui.pinned.push(id);
+                }
+                store::set_pinned(&app.ui.pinned);
+                let open = match app.ui.view {
+                    View::Playlist(j) => app.ui.playlist(j).map(|p| p.id.clone()),
+                    _ => None,
+                };
+                app.ui.sort_playlists();
+                if let Some(id) = open {
+                    app.ui.view = app.ui.playlists.as_ref().and_then(|l| l.iter().position(|p| p.id == id)).map_or(View::Main, View::Playlist);
+                }
+            }
+        }
+        Act::Player(i) => {
+            if let Some(pl) = app.ui.player(i).cloned() {
+                if !app.ui.following_other() {
+                    app.ui.own = app.ui.now.clone();
+                }
+                if app.ui.now.active && !app.ui.now.paused && !app.ui.following_other() {
+                    engine::send("{\"t\":\"pause\"}".into());
+                }
+                app.ui.following = Some(pl.id.clone());
+                app.ui.now.active = true;
+                app.ui.now.ctx = pl.id.clone();
+                app.ui.now.name = pl.title;
+                app.ui.now.artists = pl.artists;
+                app.ui.now.img = pl.img;
+                app.ui.now.paused = pl.paused;
+                smtc::send(format!("{{\"t\":\"select\",\"id\":{}}}", js(&pl.id)));
+            }
+        }
+        Act::AddNow if !app.ui.adding => {
+            let song = Track {
+                name: app.ui.now.name.clone(),
+                artists: app.ui.now.artists.clone(),
+                uri: app.ui.now.uri.clone(),
+                ms: app.ui.now.dur_ms.round() as u64,
+                img: app.ui.now.img.clone(),
+            };
+            open_pick(app, song);
+        }
+        Act::AddTrack(j) => {
+            if let Some((tr, _)) = app.ui.song_track(j) {
+                open_pick(app, tr);
+            }
+        }
+        Act::AddOwn(j) => {
+            if let Some((_, tr)) = app.ui.search.own.get(j).and_then(|o| app.ui.own_song(o)).map(|(pl, tr)| (pl.clone(), tr.clone())) {
+                open_pick(app, tr);
+            }
+        }
+        Act::Pick(i) if !app.ui.adding => {
+            let Some(song) = app.ui.adding_song.clone() else { return };
+            let Some(&at) = app.ui.pick_lists().get(i) else { return };
+            let Some(pl) = app.ui.playlist(at).cloned() else { return };
+            if panel::is_liked(&pl.uri) {
+                engine::send(format!("{{\"t\":\"like\",\"uri\":{},\"on\":true}}", js(&song.uri)));
+            } else {
+                engine::send(format!(
+                    "{{\"t\":\"add\",\"id\":{},\"uri\":{},\"name\":{},\"artists\":{},\"ms\":{}}}",
+                    js(&pl.id), js(&song.uri), js(&song.name), js(&song.artists), song.ms
+                ));
+                app.ui.adding = true;
+            }
+            app.ui.adding_song = None;
+            app.ui.view = app.ui.pick_from;
+        }
+        Act::Like => {
+            if app.ui.now.uri.starts_with("spotify:track:") {
+                let on = app.ui.liked != Some(true);
+                engine::send(format!("{{\"t\":\"like\",\"uri\":{},\"on\":{on}}}", js(&app.ui.now.uri)));
+            }
+        }
+        Act::Remove(j) => {
+            if let View::Playlist(i) = app.ui.view {
+                if let (Some(pl), Some((tr, _))) = (app.ui.playlist(i).cloned(), app.ui.song_track(j)) {
+                    engine::send(format!(
+                        "{{\"t\":\"remove\",\"id\":{},\"uri\":{},\"name\":{}}}",
+                        js(&pl.id), js(&tr.uri), js(&tr.name)
+                    ));
+                }
+            }
+        }
         _ => {}
     }
     now_changed(app);
@@ -2169,7 +2522,13 @@ fn set_volume(app: &mut App, v: f32) {
     if v > 0.001 {
         app.ui.muted_from = None;
     }
-    engine::send(format!("{{\"t\":\"volume\",\"v\":{v}}}"));
+    if app.ui.following_other() {
+        if app.ui.can.volume {
+            smtc::send(format!("{{\"t\":\"volume\",\"v\":{v}}}"));
+        }
+    } else {
+        engine::send(format!("{{\"t\":\"volume\",\"v\":{v}}}"));
+    }
     invalidate(app.panel);
 }
 
@@ -2203,7 +2562,7 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool, repeat: boo
             Some(f) if a.ui.keyboard => {
                 act(a, f);
                 // The view changed under the focus: the new one starts at its first control.
-                if matches!(f, Act::Playlist(_) | Act::Back | Act::Settings | Act::Shortcuts) {
+                if matches!(f, Act::Playlist(_) | Act::Player(_) | Act::Pick(_) | Act::Back | Act::Settings | Act::Shortcuts) {
                     a.ui.focus = None;
                 } else if f == Act::VolumeMenu && a.ui.vol_open {
                     a.ui.focus = None;
@@ -2227,10 +2586,14 @@ fn panel_key(a: &mut App, key: VIRTUAL_KEY, shift: bool, ctrl: bool, repeat: boo
         VK_RIGHT | VK_LEFT => {
             let sign = if key == VK_RIGHT { 1.0 } else { -1.0 };
             match a.ui.focus.filter(|f| f.slider() && a.ui.keyboard) {
-                Some(Act::Seek) if a.ui.now.dur_ms > 0.0 => {
+                Some(Act::Seek) if a.ui.now.dur_ms > 0.0 && other_can(a, Act::Seek) => {
                     let pos = a.ui.now.position(Instant::now());
                     let ms = (pos + sign * 5000.0).clamp(0.0, a.ui.now.dur_ms);
-                    engine::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+                    if a.ui.following_other() {
+                        smtc::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+                    } else {
+                        engine::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+                    }
                     a.ui.now.pos_ms = ms;
                     a.ui.now.at = Instant::now();
                 }
@@ -2257,9 +2620,13 @@ fn finish_drag(app: &mut App) {
         let _ = ReleaseCapture();
     }
     match a {
-        Act::Seek => {
+        Act::Seek if other_can(app, Act::Seek) => {
             let ms = v as f64 * app.ui.now.dur_ms;
-            engine::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+            if app.ui.following_other() {
+                smtc::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+            } else {
+                engine::send(format!("{{\"t\":\"seek\",\"ms\":{}}}", ms.round()));
+            }
             app.ui.now.pos_ms = ms;
             app.ui.now.at = Instant::now();
         }
@@ -2337,6 +2704,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_ENGINE => {
                 while let Some(m) = engine::next_message() {
                     with(|a| on_engine(a, &m));
+                }
+                LRESULT(0)
+            }
+            WM_SMTC => {
+                while let Some(m) = smtc::next_message() {
+                    with(|a| on_smtc(a, &m));
                 }
                 LRESULT(0)
             }
@@ -3060,6 +3433,7 @@ fn main() {
         APP.with(|c| *c.borrow_mut() = Some(app));
         with(|a| {
             start_engine(a);
+            start_smtc(a);
             sync_band(a);
         });
         let _hook = keys::install(main, WM_MEDIAKEY);

@@ -28,16 +28,14 @@ use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersio
 
 use crate::{http, json};
 
-/// Where releases are, newest name first. The repository was called AuxPlayer up to 0.2.1;
-/// copies of those versions find it through GitHub's redirect from the old name, and this one
-/// asks the old name when the new one doesn't exist yet. Keep the old name until no copy older
-/// than 0.2.2 can be left.
-const REPOSITORIES: [&str; 2] = ["ahizechi/Aux", "ahizechi/AuxPlayer"];
+/// Where releases are. This build looks only at its own GitHub repository, so an installed copy
+/// never replaces itself with a release from another Aux.
+const REPOSITORIES: [&str; 1] = ["rip-en/AuxPlayer"];
 /// Which of REPOSITORIES last named the latest release: its files are downloaded from there.
 static FOUND_IN: AtomicUsize = AtomicUsize::new(0);
 /// Public keys allowed to sign releases: BCRYPT_ECCPUBLIC_BLOBs (P-256), base64. The private key
 /// stays with the maintainer (scripts/new-release-key.ps1).
-const RELEASE_KEYS: &[&str] = &["RUNTMSAAAABmnb8AxMTZk0BgRsSX6BRjA5iAwSdBpxaAWTAFtUTciDe3SMv69AiUPkdgZ/02C9xU0rQky4rZKyuy5Fmz/ode"];
+const RELEASE_KEYS: &[&str] = &["RUNTMSAAAAAtr29PIIYnH8ZNUn7UDj+RpvzOU3yhCNQb4EOUwSuV48jJSVIRAY2J5QcC/cimVlZJEjhYB/WM5Yv+aDgKJvnl"];
 const MAX_EXE: u64 = 32 * 1024 * 1024;
 const MAX_SUMS: u64 = 64 * 1024;
 const MAX_SIGNATURE: u64 = 1024;

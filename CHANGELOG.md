@@ -4,6 +4,26 @@ What changed in each version of Aux, newest first.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of this fork update from
+[rip-en/AuxPlayer](https://github.com/rip-en/AuxPlayer), not from the original Aux releases.
+
+### Added
+
+- Pin playlists: the pin on a playlist keeps it at the top of the list, under Liked Songs.
+- Add any song to a playlist: **+** on a song, or beside the speaker, then pick the playlist.
+- Like the song playing, and remove a song from a playlist of yours.
+- Other players: Windows media players that are open show above your playlists. Pick one to control it from the taskbar.
+- A **Black** theme, pure black for OLED screens.
+
+### Fixed
+
+- Shuffle and repeat on another player now follow that player's own buttons while the panel is open.
+- Signing out while Aux is controlling another player no longer leaves the dock stuck on that player.
+- The dock only offers the controls the other player can actually use.
+- Liked Songs no longer shows a pin, because it always stays first.
+
 ## [0.7.1] - 2026-12-27
 
 ### Changed

@@ -335,8 +335,9 @@ impl Sheet {
 
 /// What is on the screen now, as BGRA pixels.
 fn screen(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<[u8; 4]>> {
-    // A test's copy never looks at the user's screen: broad red and blue stripes stand in for it.
-    if cfg!(debug_assertions) && !crate::store::profile_suffix().is_empty() {
+    // An e2e copy never looks at the user's screen: broad red and blue stripes stand in for it.
+    // A debug copy with any other profile, such as AUX_PROFILE=local, still reads the real desktop.
+    if cfg!(debug_assertions) && crate::store::profile_suffix().starts_with("-e2e") {
         return Some((0..w * h).map(|i| if (i % w) / 60 % 2 == 0 { [40, 40, 220, 255] } else { [220, 60, 40, 255] }).collect());
     }
     unsafe {

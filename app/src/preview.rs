@@ -612,6 +612,15 @@ pub fn run(dir: Option<&String>) {
             ui.view = View::Settings;
             ui.flags.keys = false;
         }));
+        results.push(flyout(&g, &dir, "pick", dark, |ui| {
+            ui.now = playing(false);
+            ui.adding_song = ui.tracks.get("p0").and_then(|t| t.items.first()).cloned();
+            ui.view = View::Pick;
+        }));
+        results.push(flyout(&g, &dir, "black", dark, |ui| {
+            ui.now = playing(false);
+            ui.flags.theme = 3;
+        }));
         results.push(flyout(&g, &dir, "signedout", dark, |ui| {
             ui.status = Status::SignedOut;
             ui.remembered = false;

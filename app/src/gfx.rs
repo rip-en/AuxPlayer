@@ -111,6 +111,17 @@ impl Theme {
             }
         }
     }
+
+    /// The dark theme on pure black, for OLED screens.
+    pub fn black(self) -> Theme {
+        Theme { bg: Rgb(0), dock: Rgb(0), ..self }
+    }
+
+    /// The theme for a choice in Settings (as in `panel::Flags`).
+    pub fn chosen(theme: u8, accent: usize) -> Theme {
+        let t = Theme::new(crate::store::dark(theme), accent);
+        if theme == 3 { t.black() } else { t }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -168,6 +179,8 @@ pub enum Icon {
     Search,
     /// Empties the search box.
     Clear,
+    /// A playlist kept at the top of the list.
+    Pin,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -539,6 +552,10 @@ impl<'a> Paint<'a> {
             Icon::Clear => {
                 crisp(&[(4.5, 4.5), (11.5, 11.5)]);
                 crisp(&[(11.5, 4.5), (4.5, 11.5)]);
+            }
+            Icon::Pin => {
+                crisp(&arc(8.0, 6.0, 3.2, 0.0, 360.0));
+                crisp(&[(8.0, 9.2), (8.0, 13.5)]);
             }
             Icon::Heart => {
                 // One side, from the point at the foot up and over to the dip; then its mirror.

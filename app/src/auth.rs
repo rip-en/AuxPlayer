@@ -126,6 +126,7 @@ pub fn begin(hwnd: HWND, msg: u32, client_id: &str) -> Option<String> {
 pub enum More {
     AddSongs,
     LikedSongs,
+    Like,
 }
 
 /// Asks someone already signed in to allow `more`: listens for Spotify's redirect from `url`,
@@ -270,8 +271,10 @@ fn handle(mut s: TcpStream, h: usize, msg: u32) -> bool {
             let reply = match more {
                 Some(More::AddSongs) if allowed => note_page("Aux can add songs now", "The song is on its way to your playlist. You can close this tab."),
                 Some(More::LikedSongs) if allowed => note_page("Aux can show your liked songs", "They\u{2019}re in Aux on the taskbar. You can close this tab."),
+                Some(More::Like) if allowed => note_page("Aux can like songs now", "The song is on its way to Liked Songs. You can close this tab."),
                 Some(More::AddSongs) => note_page("Nothing was changed", "Press + in Aux on the taskbar to try again."),
                 Some(More::LikedSongs) => note_page("Nothing was changed", "Open Liked Songs in Aux on the taskbar to try again."),
+                Some(More::Like) => note_page("Nothing was changed", "Press the heart in Aux on the taskbar to try again."),
                 None if allowed => note_page("You\u{2019}re signed in", "Your playlists are ready in Aux on the taskbar. You can close this tab."),
                 None if r.error == "access_denied" => note_page("Sign-in was cancelled", "Click Sign in in Aux on the taskbar to try again."),
                 None => note_page("Sign-in didn\u{2019}t finish", "Go back to Aux on the taskbar and try again."),
@@ -341,7 +344,7 @@ fn esc(s: &str) -> String {
 /// listener serves one file per page).
 fn html(title: &str, body: &str) -> String {
     let font = base64(crate::gfx::GEIST);
-    let t = Theme::new(crate::store::dark(crate::store::theme()), 0);
+    let t = Theme::chosen(crate::store::theme(), 0);
     let vars: String = [
         ("bg", t.bg),
         ("text", t.text),

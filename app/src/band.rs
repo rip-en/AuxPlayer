@@ -764,7 +764,7 @@ impl Band {
             rt.BeginDraw();
             rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let url = &shown.img;
-            if !self.cover.as_ref().is_some_and(|(u, _)| u == url) {
+            if self.cover.as_ref().is_none_or(|(u, _)| u != url) {
                 self.cover = cover_px.and_then(|(size, px)| gfx::bitmap(rt, size, px)).map(|b| (url.clone(), b));
             }
             if let Ok(p) = Paint::new(rt, g) {

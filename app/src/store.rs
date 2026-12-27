@@ -217,17 +217,35 @@ pub fn transparency_on() -> bool {
     system_u32(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency").unwrap_or(1) != 0
 }
 
-/// The theme chosen in Settings: 0 as Windows' taskbar, 1 light, 2 dark.
+/// The theme chosen in Settings: 0 as Windows' taskbar, 1 light, 2 dark, 3 black.
 pub fn theme() -> u8 {
-    get_u32("Theme", 0).min(2) as u8
+    get_u32("Theme", 0).min(3) as u8
 }
 
 /// Whether that choice means dark now.
 pub fn dark(theme: u8) -> bool {
     match theme {
         1 => false,
-        2 => true,
+        2 | 3 => true,
         _ => !taskbar_light(),
+    }
+}
+
+/// Playlist ids pinned to the top of the list, in pin order.
+pub fn pinned() -> Vec<String> {
+    get_str("Pinned")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn set_pinned(ids: &[String]) {
+    if ids.is_empty() {
+        delete_value("Pinned");
+    } else {
+        set_str("Pinned", &ids.join(","));
     }
 }
 

@@ -18,7 +18,11 @@ export function suite({ browser: wantBrowser = false, taskbar = false } = {}) {
     ctx.fake = await startFakeSpotify({ certDir: join(APP_DIR, '..', '.tmp', 'e2e', 'cert'), clientId: CLIENT_ID });
     if (wantBrowser) {
       const { chromium } = await import('playwright-core');
-      ctx.browser = await chromium.launch({ args: ['--host-resolver-rules=' + chromiumRules(ctx.fake.port)] });
+      try {
+        ctx.browser = await chromium.launch({ args: ['--host-resolver-rules=' + chromiumRules(ctx.fake.port)] });
+      } catch (e) {
+        throw new Error(`Playwright's Chromium is missing. In app/e2e run: npx playwright-core install chromium. ${e.message}`);
+      }
     }
   };
   beforeEach(async () => {
