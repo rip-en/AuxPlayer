@@ -76,7 +76,7 @@ and the others. `npm test -- tests/widget.test.mjs` runs just the files named. S
 app's log, and `AUX_E2E_EXE` to run the tests on another build of Aux.
 
 They don't cover the clipboard and input methods (Chinese or Japanese typing, say) in the search box, the media keys (Windows sends key presses only to the desktop on screen) or how Explorer's real
-taskbar and the real Spotify behave: the taskbar and Spotify are stand-ins.
+taskbar and the real Spotify behave: the taskbar and Spotify are stand-ins. E2e copies stay off the real Windows media sessions. A test that needs another player sets `AUX_FAKE_PLAYERS`, and the debug build lists a stand-in instead.
 
 ## How it works
 

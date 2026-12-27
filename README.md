@@ -15,14 +15,14 @@ Installed copies of this fork update from this repository.
 https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 
 <p>
-  <img src="docs/images/flyout.png" height="265" alt="The Aux panel: Liked Songs and the playlists with their covers and song counts, and below them the current song with its cover, a progress bar, and shuffle, previous, pause, next and repeat buttons">
-  <img src="docs/images/search.png" height="265" alt="Search in Aux: the box says nemzzz, with songs from your own playlists listed first and songs from Spotify below them">
-  <img src="docs/images/songs.png" height="265" alt="A playlist opened in Aux: its songs listed by title, artist and length, the first one playing, with search, play and shuffle icons at the top">
-  <img src="docs/images/settings.png" height="265" alt="Aux settings: theme, accent colour, tick boxes for Cover colour, Glass, Song title, Startup and Media keys, Sign out, the version, and Quit">
+  <img src="docs/images/flyout.png" height="265" alt="The Aux panel: Liked Songs and the playlists with pin buttons and song counts, and below them the current song with like, add and volume, a progress bar, and shuffle, previous, pause, next and repeat buttons">
+  <img src="docs/images/search.png" height="265" alt="Search in Aux: the box says neon hours, with songs from your own playlists listed first and songs from Spotify below them, each with an add button">
+  <img src="docs/images/songs.png" height="265" alt="A playlist opened in Aux: its songs listed by title, artist and length, with add and remove on each row, and the first one playing">
+  <img src="docs/images/settings.png" height="265" alt="Aux settings: System, Light, Dark and Black theme, accent colour, tick boxes for Cover colour, Glass, Song title, Startup and Media keys, Shortcuts, Sign out, Version 0.8.0, and Quit">
 </p>
 <p>
-  <img src="docs/images/cover-colour.png" height="300" alt="Cover colour: the panel in dark red, taken from the cover of the song playing">
-  <img src="docs/images/glass.png" height="300" alt="Glass, with Cover colour on: the panel as see-through glass over a sunset picture, with the colours behind it blurred">
+  <img src="docs/images/cover-colour.png" height="300" alt="Cover colour: the panel taking its colours from the cover of the song playing">
+  <img src="docs/images/glass.png" height="300" alt="Glass: the panel as see-through glass over the desktop behind it, with the colours behind it blurred">
 </p>
 <p>
   <img src="docs/images/widget.png" height="47" alt="The Aux player on the taskbar: the song's cover, title and artist with a progress line, and previous, play and next buttons">
@@ -37,6 +37,12 @@ https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
   sign in, and it takes a couple of minutes. [Why?](#why-do-i-need-my-own-spotify-app)
 
 ## Download
+
+This 0.8.0 copy is not on [GitHub Releases](https://github.com/rip-en/AuxPlayer/releases) yet, so there is no
+installer to download. Build it from source: [Building from source](docs/building.md). A debug copy with
+`AUX_PROFILE=local` sits beside an installed Aux and does not replace it.
+
+When a release is published:
 
 1. Download the `.exe` from the [latest release](https://github.com/rip-en/AuxPlayer/releases/latest).
 2. Open it. If Windows shows **Windows protected your PC**, click **More info**, then **Run anyway**. Windows shows

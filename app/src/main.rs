@@ -1465,7 +1465,11 @@ fn flush_images(app: &mut App) {
 
 fn smtc_wanted() -> bool {
     // e2e copies stay off the real media sessions. A debug copy with another profile, such as
-    // AUX_PROFILE=local, still lists the other players.
+    // AUX_PROFILE=local, still lists the other players. Tests that need a second player set
+    // AUX_FAKE_PLAYERS, which lists a stand-in instead of the real Windows sessions.
+    if cfg!(debug_assertions) && std::env::var_os("AUX_FAKE_PLAYERS").is_some() {
+        return true;
+    }
     !store::profile_suffix().starts_with("-e2e")
 }
 

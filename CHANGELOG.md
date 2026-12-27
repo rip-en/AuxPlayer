@@ -4,6 +4,10 @@ What changed in each version of Aux, newest first.
 
 ## [Unreleased]
 
+- The README no longer sends people to a GitHub release that is not published yet.
+- README pictures show the 0.8.0 panel: pins, add, remove, Black, and Version 0.8.0.
+- An e2e copy can follow a stand-in Windows player when `AUX_FAKE_PLAYERS` is set.
+
 ## [0.8.0] - 2026-12-27
 
 This is a fork of [Aux](https://github.com/ahizechi/Aux). Installed copies of this fork update from

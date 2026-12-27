@@ -82,9 +82,71 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Starts the engine. Its messages are announced to `notify` with `msg` and read with `next_message`.
-pub fn start(notify: HWND, msg: u32) {
-    stop();
+/// A debug copy with AUX_FAKE_PLAYERS lists a stand-in player instead of the real Windows sessions.
+fn fake_wanted() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("AUX_FAKE_PLAYERS").is_some()
+}
+
+const FAKE_ID: &str = "fake:wmp";
+const FAKE_NAME: &str = "Windows Media Player";
+const FAKE_TITLE: &str = "Silent SMTC Check";
+const FAKE_ARTISTS: &str = "Test";
+
+fn fake_players(paused: bool) -> String {
+    format!(
+        "{{\"t\":\"players\",\"items\":[{{\"id\":{},\"name\":{},\"title\":{},\"artists\":{},\"img\":\"\",\"paused\":{}}}]}}",
+        js(FAKE_ID),
+        js(FAKE_NAME),
+        js(FAKE_TITLE),
+        js(FAKE_ARTISTS),
+        paused
+    )
+}
+
+fn fake_state(paused: bool) -> String {
+    format!(
+        "{{\"t\":\"state\",\"active\":true,\"pos\":0,\"ctx\":{},\"uri\":{},\"name\":{},\"artists\":{},\"img\":\"\",\"paused\":{},\"dur\":180000,\
+\"shuffle\":false,\"repeat\":0,\"can\":{{\"toggle\":true,\"prev\":true,\"next\":true,\"seek\":false,\"shuffle\":false,\"repeat\":false,\"volume\":false}},\
+\"by\":{{\"shuffle\":\"\",\"repeat\":\"\"}}}}",
+        js(FAKE_ID),
+        js(&format!("{FAKE_ID}|{FAKE_TITLE}|{FAKE_ARTISTS}")),
+        js(FAKE_TITLE),
+        js(FAKE_ARTISTS),
+        paused
+    )
+}
+
+/// Lists one stand-in player and answers select and toggle, so an e2e copy can follow it without
+/// touching the real media sessions on this PC.
+fn run_fake(out: Out, rx: Receiver<Ev>) {
+    let mut selected = false;
+    let mut paused = false;
+    out.post(fake_players(paused));
+    loop {
+        match rx.recv() {
+            Ok(Ev::Stop) | Err(_) => break,
+            Ok(Ev::Cmd(text)) => {
+                let Some(v) = json::parse(&text) else { continue };
+                match v.get("t").and_then(Value::str).unwrap_or("") {
+                    "watch" => out.post(fake_players(paused)),
+                    "select" if v.get("id").and_then(Value::str) == Some(FAKE_ID) => {
+                        selected = true;
+                        out.post(fake_state(paused));
+                    }
+                    "toggle" if selected => {
+                        paused = !paused;
+                        out.post(fake_players(paused));
+                        out.post(fake_state(paused));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+}
+
+fn start_engine(notify: HWND, msg: u32, worker: impl FnOnce(Out, Sender<Ev>, Receiver<Ev>) + Send + 'static) {
     let (tx, rx) = channel();
     let (done_tx, done) = channel();
     let alive = Arc::new(AtomicBool::new(true));
@@ -94,12 +156,22 @@ pub fn start(notify: HWND, msg: u32) {
     let spawned = std::thread::Builder::new().name("engine".into()).spawn(move || {
         // Dropped when the thread ends, which is what `stop` waits for.
         let _done = done_tx;
-        run(out, worker_tx, rx);
+        worker(out, worker_tx, rx);
     });
     match spawned {
         Ok(_) => *lock(&ENGINE) = Some(Running { tx, alive, done }),
         Err(_) => failed.failed("Couldn’t start the player engine."),
     }
+}
+
+/// Starts the engine. Its messages are announced to `notify` with `msg` and read with `next_message`.
+pub fn start(notify: HWND, msg: u32) {
+    stop();
+    if fake_wanted() {
+        start_engine(notify, msg, |out, _tx, rx| run_fake(out, rx));
+        return;
+    }
+    start_engine(notify, msg, run);
 }
 
 /// Stops the engine. Nothing it still had to say arrives afterwards.
