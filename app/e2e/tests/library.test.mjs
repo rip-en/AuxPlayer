@@ -29,12 +29,21 @@ test('every song is listed when a playlist spans several pages', async () => {
   await app.waitFor('Song 1.230 by Artist 230');
 });
 
-test('a playlist the user doesn’t own lists no songs but still plays', async () => {
+test('a followed playlist lists its songs', async () => {
+  const app = await t.start({ signedIn: true });
+  await until(() => t.fake.device, 'the player to register');
+  await app.press('Playlist 2, 5 songs');
+  await app.waitFor('Song 2.1 by Artist 1');
+});
+
+test('a Spotify-owned list still plays', async () => {
+  t.fake.state.lib.lists[1].spotify = true;
   const app = await t.start({ signedIn: true });
   await until(() => t.fake.device, 'the player to register');
   await app.press('Playlist 2, 5 songs');
   await until(() => t.fake.find('GET', '/v1/playlists/pl0001/items').length, 'the songs to be asked for');
-  assert.equal((await app.waitFor('Play playlist')).id, ID.playAll, 'named apart from the player\u2019s Play');
+  await app.waitStatus(/doesn’t list the songs/);
+  assert.equal((await app.waitFor('Play playlist')).id, ID.playAll, 'named apart from the player’s Play');
   assert.equal((await app.tree()).controls.some(c => c.id >= 200_000), false, 'no song rows');
   await app.press(ID.playAll);
   await until(() => t.fake.playback?.list === 'pl0001', 'the playlist to play');

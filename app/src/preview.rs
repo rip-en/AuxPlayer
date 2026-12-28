@@ -119,7 +119,7 @@ fn cover(c1: u32, c2: u32) -> Img {
 const LIKED_URI: &str = "spotify:user:sample:collection";
 
 fn sample_ui() -> Ui {
-    let mut ui = Ui::new(0.6, Flags { startup: true, keys: true, theme: 0, accent: 0, band_text: true, ..Default::default() }, true);
+    let mut ui = Ui::new(0.6, Flags { startup: true, keys: true, theme: 0, accent: 0, band_text: true, band_scroll: false, ..Default::default() }, true);
     ui.status = Status::Ready;
     ui.scale = scale();
     ui.viewport = crate::panel::HEIGHT;
@@ -160,7 +160,7 @@ fn searching(ui: &mut Ui, text: &str, n: usize) {
     ui.search.field.insert(&text.encode_utf16().collect::<Vec<u16>>());
     ui.search.asked = ui.search.query();
     let song = |(j, &(name, artists, ms)): (usize, &(&str, &str, u64))| Found {
-        track: Track { name: name.into(), artists: artists.into(), uri: format!("spotify:track:t{j}"), ms, img: format!("sample:list{}", j % LISTS.len()) },
+        track: Track { name: name.into(), artists: artists.into(), uri: format!("spotify:track:t{j}"), ms, img: format!("sample:list{}", j % LISTS.len()), ..Default::default() },
         album: String::new(),
     };
     ui.search.found = SONGS.iter().enumerate().take(n).map(song).collect();
@@ -175,7 +175,7 @@ fn searching(ui: &mut Ui, text: &str, n: usize) {
 fn read_songs(ui: &mut Ui, n: usize) {
     let lists: Vec<Playlist> = ui.playlists.iter().flatten().cloned().collect();
     for (i, pl) in lists.iter().enumerate().take(n + 1) {
-        let song = |(j, &(name, artists, ms)): (usize, &(&str, &str, u64))| Track { name: name.into(), artists: artists.into(), uri: format!("spotify:track:t{j}"), ms, img: format!("sample:list{}", j % LISTS.len()) };
+        let song = |(j, &(name, artists, ms)): (usize, &(&str, &str, u64))| Track { name: name.into(), artists: artists.into(), uri: format!("spotify:track:t{j}"), ms, img: format!("sample:list{}", j % LISTS.len()), ..Default::default() };
         let items = if i < n { SONGS.iter().enumerate().skip(i % 3).map(song).collect() } else { Vec::new() };
         ui.tracks.insert(pl.id.clone(), Tracks { items, readable: i < n, loading: i == n, ..Default::default() });
     }
@@ -314,6 +314,10 @@ fn playing(paused: bool) -> Playing {
         uri: "spotify:track:t2".into(),
         from: String::new(),
         img: "sample:list0".into(),
+        album: "Neon Hours".into(),
+        album_id: "neon".into(),
+        artist: "Kaito Ren".into(),
+        artist_id: "kaito".into(),
     }
 }
 
@@ -490,7 +494,7 @@ fn widgets(g: &Gfx, dir: &Path, light: bool) -> Result<()> {
             (Playing::default(), Some(&liked), false, None, false, false, true),
         ];
         for (i, (now, last, signed_out, hover, pressed, dragging, text)) in states.iter().enumerate() {
-            let style = band::Style { light, accent: gfx::ACCENTS[0].0, text: *text };
+            let style = band::Style { light, accent: gfx::ACCENTS[0].0, text: *text, scroll: true };
             let shown = band::shown(now, *last, *signed_out);
             let look = band::Look { style, mode: shown.mode, liked: shown.liked, hover: *hover, pressed: hover.filter(|_| *pressed), dragging: *dragging };
             let w = band::width(shown.mode, *text);
@@ -606,12 +610,14 @@ pub fn run(dir: Option<&String>) {
         results.push(flyout(&g, &dir, "queue", dark, |ui| {
             ui.now = playing(false);
             ui.view = View::Queue;
+            ui.queue.now = Some(Track { name: "Neon Hours".into(), artists: "Kaito Ren".into(), uri: "spotify:track:t2".into(), ms: 198_000, ..Default::default() });
             ui.queue.items = SONGS.iter().take(5).map(|(name, artists, ms)| Track {
                 name: (*name).into(),
                 artists: (*artists).into(),
                 uri: format!("spotify:track:{name}"),
                 ms: *ms,
                 img: String::new(),
+                ..Default::default()
             }).collect();
         }));
         results.push(flyout(&g, &dir, "players", dark, |ui| {
@@ -631,6 +637,29 @@ pub fn run(dir: Option<&String>) {
             ui.now = playing(false);
             ui.view = View::Playlist(1);
             ui.hover = Some(if dark { Act::Track(4) } else { Act::PlayAll });
+        }));
+        results.push(flyout(&g, &dir, "sort", dark, |ui| {
+            ui.now = playing(false);
+            ui.view = View::Playlist(1);
+            ui.sort_open = true;
+        }));
+        results.push(flyout(&g, &dir, "album", dark, |ui| {
+            ui.now = playing(false);
+            ui.view = View::Album;
+            ui.opened = Hit { id: "neon".into(), uri: "spotify:album:neon".into(), name: "Neon Hours".into(), artists: "Kaito Ren".into(), img: "sample:list0".into() };
+            ui.opened_songs = Tracks { readable: true, items: SONGS.iter().take(6).enumerate().map(|(j, &(name, artists, ms))| Track {
+                name: name.into(), artists: artists.into(), uri: format!("spotify:track:a{j}"), ms, img: "sample:list0".into(), album: "Neon Hours".into(), released: "2024-03-01".into(), ..Default::default()
+            }).collect(), ..Default::default() };
+        }));
+        results.push(flyout(&g, &dir, "saved", dark, |ui| {
+            ui.now = playing(false);
+            ui.view = View::Saved;
+            ui.saved_albums = vec![Hit { id: "neon".into(), uri: "spotify:album:neon".into(), name: "Neon Hours".into(), artists: "Kaito Ren".into(), img: "sample:list0".into() }];
+        }));
+        results.push(flyout(&g, &dir, "devices", dark, |ui| {
+            ui.now = playing(false);
+            ui.view = View::Devices;
+            ui.devices = vec![("This PC".into(), "aux".into(), true), ("Phone".into(), "phone".into(), false)];
         }));
         results.push(flyout(&g, &dir, "settings", dark, |ui| {
             ui.view = View::Settings;

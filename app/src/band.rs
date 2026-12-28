@@ -172,6 +172,8 @@ pub struct Band {
     surface: Option<Surface>,
     /// The cover drawn last, as a bitmap for `surface`.
     cover: Option<(String, ID2D1Bitmap)>,
+    /// A song or artist name is wider than the text slot.
+    scroll_over: bool,
 }
 
 /// The main taskbar.
@@ -269,6 +271,7 @@ impl Band {
                 tracking: false,
                 surface: None,
                 cover: None,
+                scroll_over: false,
             };
             b.attach();
             Some(b)
@@ -513,6 +516,24 @@ impl Band {
             .unwrap_or_else(|| want.clamp(0, (tray_w - w).max(0)))
     }
 
+    /// Whether a song or artist name is wider than the text slot.
+    pub fn needs_scroll(&self) -> bool {
+        self.scroll_over
+    }
+
+    fn measure_scroll(&mut self, g: &Gfx, shown: &Shown, style: Style) {
+        self.scroll_over = false;
+        if !style.scroll || !style.text || shown.mode != Mode::Song || !animations_on() {
+            return;
+        }
+        let cw = width(shown.mode, style.text) - MARGIN * 2.0;
+        let [(_, prev), _, _] = buttons(cw);
+        let tw = prev - GAP - (PAD + ART + GAP);
+        let title = g.measure(&shown.title, Font::Label, 10_000.0).0;
+        let sub = g.measure(&shown.sub, Font::Tiny, 10_000.0).0;
+        self.scroll_over = title > tw || sub > tw;
+    }
+
     /// Lays out, places and draws the widget.
     pub fn update(&mut self, g: &Gfx, now: &Playing, shown: &Shown, cover_px: Option<(u32, &[u8])>, style: Style) {
         if !self.in_taskbar() {
@@ -559,6 +580,7 @@ impl Band {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOP), left, 0, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | order);
         }
+        self.measure_scroll(g, shown, style);
         self.draw(g, now, shown, cover_px, style, w_dip, h as f32 / s);
     }
 
@@ -878,12 +900,45 @@ impl Band {
     }
 }
 
+/// Whether Windows still animates controls. Off, long names stay as an ellipsis.
+pub fn animations_on() -> bool {
+    let mut on = windows::core::BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut on as *mut windows::core::BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    on.as_bool()
+}
+
+/// How far a name has slid, `over` units past the slot. Pause, slide, pause, then start again.
+fn marquee(over: f32) -> f32 {
+    if over <= 0.0 {
+        return 0.0;
+    }
+    let pause = 1.2;
+    let slide = (over / 24.0).max(0.4);
+    let cycle = pause + slide + pause;
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f32()).unwrap_or(0.0) % cycle;
+    if t < pause {
+        0.0
+    } else if t < pause + slide {
+        ((t - pause) / slide) * over
+    } else {
+        over
+    }
+}
+
 /// The widget's settings: the taskbar's theme, the accent, and whether it shows the song's name.
 #[derive(Clone, Copy)]
 pub struct Style {
     pub light: bool,
     pub accent: Rgb,
     pub text: bool,
+    pub scroll: bool,
 }
 
 /// How the widget looks at the moment.
@@ -988,8 +1043,19 @@ pub fn paint(p: &Paint, look: &Look, now: &Playing, cover: Option<&ID2D1Bitmap>,
     let [(_, prev), (_, toggle), (_, next)] = buttons(cw);
     let tw = x0 + prev - GAP - tx;
     if text {
-        p.text(title, Font::Label, rect(tx, cy - 15.5, tw, 15.0), ink, Align::Left, true);
-        p.text_a(sub, Font::Tiny, rect(tx, cy - 1.0, tw, 14.0), ink, dim, Align::Left, true);
+        let title_w = p.g.measure(title, Font::Label, 10_000.0).0;
+        let sub_w = p.g.measure(sub, Font::Tiny, 10_000.0).0;
+        let scroll = look.style.scroll && animations_on();
+        if scroll && title_w > tw {
+            p.text_shift(title, Font::Label, rect(tx, cy - 15.5, tw, 15.0), ink, 1.0, Align::Left, true, marquee(title_w - tw));
+        } else {
+            p.text(title, Font::Label, rect(tx, cy - 15.5, tw, 15.0), ink, Align::Left, true);
+        }
+        if scroll && sub_w > tw {
+            p.text_shift(sub, Font::Tiny, rect(tx, cy - 1.0, tw, 14.0), ink, dim, Align::Left, true, marquee(sub_w - tw));
+        } else {
+            p.text_a(sub, Font::Tiny, rect(tx, cy - 1.0, tw, 14.0), ink, dim, Align::Left, true);
+        }
     }
     // Previous, play or pause, and next: always showing.
     if let Some(hot) = look.hover.filter(|h| matches!(h, Hit::Prev | Hit::Toggle | Hit::Next)) {

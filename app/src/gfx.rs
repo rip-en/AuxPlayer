@@ -183,6 +183,8 @@ pub enum Icon {
     Pin,
     /// The upcoming songs.
     Queue,
+    /// Song sort.
+    Sort,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -564,6 +566,11 @@ impl<'a> Paint<'a> {
                 crisp(&[(3.5, 8.0), (12.5, 8.0)]);
                 crisp(&[(3.5, 11.5), (9.5, 11.5)]);
             }
+            Icon::Sort => {
+                crisp(&[(4.0, 4.0), (12.0, 4.0)]);
+                crisp(&[(4.0, 8.0), (10.0, 8.0)]);
+                crisp(&[(4.0, 12.0), (8.0, 12.0)]);
+            }
             Icon::Heart => {
                 // One side, from the point at the foot up and over to the dip; then its mirror.
                 let half = [curve((8.0, 13.5), (4.0, 10.8), (1.5, 8.6), (1.5, 5.9)), curve((1.5, 5.9), (1.5, 3.9), (2.9, 2.5), (4.7, 2.5)), curve((4.7, 2.5), (6.1, 2.5), (7.3, 3.2), (8.0, 4.4))].concat();
@@ -633,7 +640,14 @@ impl<'a> Paint<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn text_a(&self, s: &str, font: Font, r: D2D_RECT_F, c: Rgb, a: f32, align: Align, one_line: bool) {
-        let Some(layout) = self.g.layout(s, font, r.right - r.left, r.bottom - r.top, one_line) else { return };
+        self.text_shift(s, font, r, c, a, align, one_line, 0.0);
+    }
+
+    /// Like `text_a`, moved left by `shift` and clipped to `r`, for a scrolling name.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_shift(&self, s: &str, font: Font, r: D2D_RECT_F, c: Rgb, a: f32, align: Align, one_line: bool, shift: f32) {
+        let width = if shift == 0.0 { r.right - r.left } else { 10_000.0 };
+        let Some(layout) = self.g.layout(s, font, width, r.bottom - r.top, one_line && shift == 0.0) else { return };
         unsafe {
             let _ = layout.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -641,7 +655,13 @@ impl<'a> Paint<'a> {
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
             let _ = layout.SetParagraphAlignment(if one_line { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR });
-            self.rt.DrawTextLayout(Vector2 { X: r.left, Y: r.top }, &layout, self.color(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            if shift != 0.0 {
+                self.clip(r);
+            }
+            self.rt.DrawTextLayout(Vector2 { X: r.left - shift, Y: r.top }, &layout, self.color(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            if shift != 0.0 {
+                self.unclip();
+            }
         }
     }
 

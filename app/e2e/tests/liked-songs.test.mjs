@@ -141,7 +141,7 @@ test('unliking them all leaves a Liked Songs screen that says so', async () => {
   await app.waitFor('Liked Songs, 2 songs');
   t.fake.state.liked = [];
   await app.press('Liked Songs, 2 songs');
-  await app.waitStatus('No liked songs yet. Like some in Spotify.');
+  await app.waitStatus('No liked songs yet. Like a song here or in Spotify.');
 });
 
 test('Spotify failing to count the liked songs leaves the playlists and a row that still plays', async () => {

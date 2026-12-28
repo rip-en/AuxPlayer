@@ -2,7 +2,7 @@
 //!
 //! 1. Sign in opens `/setup?k=<key>`, a page that explains how to make a Spotify developer app
 //!    and asks for its Client ID (filled in with the one saved, if any). Each person uses their own
-//!    app: Spotify lets an app in Development Mode serve only its owner and a few people they add.
+//!    app: Spotify lets a Personal app serve only its owner and a few people they add.
 //! 2. The page's form goes to `/go`. The app saves the Client ID, the player page builds the
 //!    authorization URL for it (with its PKCE challenge), and the browser is sent on to Spotify.
 //! 3. Spotify redirects to `/login`, which must match the redirect URI registered for the app.
@@ -439,7 +439,7 @@ fn setup_page(key: &str, client_id: &str, error: Option<&str>) -> String {
     );
     let body = if client_id.is_empty() || error.is_some() {
         format!(
-            "<p>Aux plays through a Spotify app you make, free and only once.</p>\
+            "<p>Aux plays through a Spotify app you make, free and only once. Spotify calls that a Personal app.</p>\
 <ol>{make}<li><h2>Paste the app\u{2019}s Client ID</h2><p>It\u{2019}s on the app\u{2019}s page, and isn\u{2019}t a password.</p>{form}</li></ol>"
         )
     } else {

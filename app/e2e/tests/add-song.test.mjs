@@ -152,6 +152,7 @@ test('songs still loading when adding is allowed show once they arrive', async (
   await app.press(ID.back);
   const songs = t.fake.hold('GET', '/v1/playlists/pl0002/items');
   await allowAdding(app, async () => {
+    await app.wheel(-3);
     await app.press('Playlist 3, 5 songs');
     await until(() => t.fake.find('GET', '/v1/playlists/pl0002/items').length, 'the songs to be asked for');
   });
@@ -189,6 +190,7 @@ test('songs asked for before signing out don’t get in the way of the plus afte
   await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByRole('heading', { name: 'You’re signed in' }).waitFor();
   await context.close();
+  await app.wheel(-3);
   await app.press('Playlist 3, 5 songs');
   await until(() => t.fake.device, 'the player to register its device with Spotify');
   await app.press(ID.playAll);

@@ -68,10 +68,11 @@ export function library({ playlists = 3, songs = () => 5, names } = {}) {
   for (let i = 0; i < playlists; i++) {
     const id = 'pl' + String(i).padStart(4, '0');
     const n = songs(i);
-    lists.push({ id, uri: 'spotify:playlist:' + id, name: names?.[i] ?? `Playlist ${i + 1}`, own: i % 2 === 0, total: n, version: 1 });
+    lists.push({ id, uri: 'spotify:playlist:' + id, name: names?.[i] ?? `Playlist ${i + 1}`, own: i % 2 === 0, spotify: false, total: n, version: 1 });
     tracks[id] = Array.from({ length: n }, (_, j) => ({
       name: `Song ${i + 1}.${j + 1}`, uri: `spotify:track:t${i}x${j}`, duration_ms: 200_000 + j * 1000,
-      artists: [{ name: `Artist ${j + 1}` }], album: { name: `Album ${i + 1}`, images: [{ url: `https://i.scdn.co/image/c${i}`, width: 300, height: 300 }] },
+      artists: [{ id: `ar${j}`, uri: `spotify:artist:ar${j}`, name: `Artist ${j + 1}` }],
+      album: { id: `alb${i}`, uri: `spotify:album:alb${i}`, name: `Album ${i + 1}`, release_date: `2020-01-${String((j % 28) + 1).padStart(2, '0')}`, images: [{ url: `https://i.scdn.co/image/c${i}`, width: 300, height: 300 }] },
     }));
   }
   return { lists, tracks };
@@ -79,8 +80,8 @@ export function library({ playlists = 3, songs = () => 5, names } = {}) {
 
 /// `n` liked songs, newest first as Spotify lists them.
 export const likedSongs = n => Array.from({ length: n }, (_, j) => ({
-  name: `Liked ${j + 1}`, uri: `spotify:track:liked${j}`, duration_ms: 180_000 + j * 1000, artists: [{ name: `Singer ${j + 1}` }],
-  album: { name: 'Various', images: [{ url: 'https://i.scdn.co/image/c7', width: 300, height: 300 }] },
+  name: `Liked ${j + 1}`, uri: `spotify:track:liked${j}`, duration_ms: 180_000 + j * 1000, artists: [{ id: `sg${j}`, uri: `spotify:artist:sg${j}`, name: `Singer ${j + 1}` }],
+  album: { id: 'various', uri: 'spotify:album:various', name: 'Various', release_date: '2019-06-01', images: [{ url: 'https://i.scdn.co/image/c7', width: 300, height: 300 }] },
 }));
 
 /// Albums search finds songs on: each name is an album of `songs` songs, "<name> 1" and so on.
@@ -102,6 +103,10 @@ export async function startFakeSpotify({ certDir, clientId }) {
     lib: library(),
     /// The user's Liked Songs, which isn't one of their playlists.
     liked: [],
+    /// Albums saved to the library.
+    saved: [],
+    /// Playlists the user follows (ids). Followed user lists start as the non-owned ones.
+    following: null,
     /// The rest of Spotify, for search: see albums().
     albums: [],
     /// How many of the next lists to start lose shuffle, as the real one did now and then (seen 2026-12-26).
@@ -349,7 +354,7 @@ export async function startFakeSpotify({ certDir, clientId }) {
 
     if (req.method === 'GET' && p === 'me') return send(res, 200, { ...(s.users.get(/^Bearer (.+)$/.exec(req.headers.authorization)[1]) ?? s.user), email: 'listener@example.com', country: 'GB' });
     if (req.method === 'GET' && p === 'me/playlists') {
-      const items = s.lib.lists.map(l => ({ id: l.id, uri: l.uri, name: l.name, owner: { id: l.own ? s.user.id : 'someone-else' },
+      const items = s.lib.lists.map(l => ({ id: l.id, uri: l.uri, name: l.name, owner: { id: l.own ? s.user.id : l.spotify ? 'spotify' : 'someone-else' },
         images: [{ url: `https://i.scdn.co/image/c${Number(l.id.slice(2))}`, width: 300, height: 300 }],
         items: l.total === null ? undefined : { total: l.total, href: '' }, snapshot_id: `${l.id}-v${l.version}` }));
       return send(res, 200, page(items, offset, Math.min(limit, 50), 'me/playlists'));
@@ -377,6 +382,24 @@ export async function startFakeSpotify({ certDir, clientId }) {
     };
     if ((req.method === 'PUT' || req.method === 'DELETE') && p === 'me/library') {
       if (!scopeOf(req).includes('user-library-modify')) return apiError(res, 403, 'Insufficient client scope');
+      const uris = String(q.uris || '').split(',').filter(Boolean);
+      if (uris.some(u => u.startsWith('spotify:album:') || u.startsWith('spotify:playlist:'))) {
+        for (const uri of uris) {
+          if (uri.startsWith('spotify:album:')) {
+            const found = s.albums.find(a => a.uri === uri);
+            if (req.method === 'PUT' && found && !s.saved.some(a => a.uri === uri)) s.saved.push(found);
+            if (req.method === 'DELETE') s.saved = s.saved.filter(a => a.uri !== uri);
+          }
+          if (uri.startsWith('spotify:playlist:') && req.method === 'PUT') {
+            const id = uri.split(':').pop();
+            if (id && !s.lib.lists.some(l => l.id === id)) {
+              s.lib.lists.push({ id, uri, name: id, own: false, spotify: false, total: 0, version: 1 });
+              s.lib.tracks[id] = s.lib.tracks[id] || [];
+            }
+          }
+        }
+        return send(res, 200, '');
+      }
       for (const uri of String(q.uris || '').split(',').filter(Boolean)) {
         if (req.method === 'PUT') likeUri(uri);
         else s.liked = s.liked.filter(t => t.uri !== uri);
@@ -412,8 +435,8 @@ export async function startFakeSpotify({ certDir, clientId }) {
     if (req.method === 'GET' && m) {
       const list = s.lib.lists.find(l => l.id === m[1]);
       if (!list) return apiError(res, 404, 'Not found');
-      // Since 2026 Spotify only gives a playlist's songs to its owner or collaborators.
-      if (!list.own) return apiError(res, 403, 'Forbidden');
+      // User-owned playlists, including ones the user follows, list their songs. Spotify's own lists do not.
+      if (list.spotify) return apiError(res, 404, 'Not found');
       if (m[2] === 'tracks') return apiError(res, 410, 'Use /items');
       const items = s.lib.tracks[list.id].map(t => ({ added_at: '2026-01-01T00:00:00Z', item: t }));
       return send(res, 200, page(items, offset, limit, `playlists/${list.id}/items`));
@@ -471,13 +494,31 @@ export async function startFakeSpotify({ certDir, clientId }) {
         .map(a => ({ id: a.uri.split(':').pop(), uri: a.uri, name: a.name, artists: a.tracks[0]?.artists || [], images: a.tracks[0]?.album.images || [] }));
       return send(res, 200, page(items, offset, limit, p));
     }
+    if (req.method === 'GET' && p === 'me/albums') {
+      if (!scopeOf(req).includes('user-library-read')) return apiError(res, 403, 'Insufficient client scope');
+      const items = s.saved.map(a => ({ added_at: '2026-01-01T00:00:00Z', album: { id: a.uri.split(':').pop(), uri: a.uri, name: a.name, artists: a.artists || [], images: a.images || [] } }));
+      return send(res, 200, page(items, offset, limit, 'me/albums'));
+    }
+    if (req.method === 'GET' && p === 'me/player/devices') {
+      const devices = [...s.devices.values()].map(d => ({ id: d.id, name: d.name, is_active: s.play?.device === d.id, type: 'Computer' }));
+      devices.push({ id: 'phone', name: 'Phone', is_active: s.play?.device === 'phone', type: 'Smartphone' });
+      return send(res, 200, { devices });
+    }
+    if (req.method === 'DELETE' && /^playlists\/[^/]+\/followers$/.test(p)) {
+      const id = p.slice('playlists/'.length, -'/followers'.length);
+      const at = s.lib.lists.findIndex(l => l.id === id);
+      if (at < 0) return apiError(res, 404, 'Not found');
+      s.lib.lists.splice(at, 1);
+      delete s.lib.tracks[id];
+      return send(res, 200, '');
+    }
     if (req.method === 'GET' && p === 'me/player/recently-played') {
       if (!scopeOf(req).includes('user-read-recently-played')) return apiError(res, 403, 'Insufficient client scope');
       const items = [...s.recent].reverse().map(track => ({ played_at: '2026-12-27T00:00:00Z', track }));
       return send(res, 200, page(items, 0, Math.min(limit, 20), 'me/player/recently-played'));
     }
     if (req.method === 'GET' && p === 'search') {
-      // Development Mode apps get at most 10 (seen 2026-12-26).
+      // Personal apps get at most 10 (seen 2026-12-26).
       const types = String(q.type || '').split(',');
       if (!q.q || !types.includes('track') || limit > 10) return apiError(res, 400, 'Invalid search');
       const words = q.q.toLowerCase();
@@ -487,7 +528,10 @@ export async function startFakeSpotify({ certDir, clientId }) {
       })) : [];
       const artistsFound = types.includes('artist') ? [...new Map(s.albums.flatMap(a => a.tracks).flatMap(t => t.artists || []).filter(ar => ar.name.toLowerCase().includes(words)).map(ar => [ar.name, ar])).values()]
         .map((ar, i) => ({ id: ar.id || `ar${i}`, uri: ar.uri || `spotify:artist:ar${i}`, name: ar.name, images: [] })) : [];
-      return send(res, 200, { tracks: page(found, offset, limit, 'search'), albums: page(albumsFound, 0, limit, 'search'), artists: page(artistsFound, 0, limit, 'search') });
+      const playlistsFound = types.includes('playlist') ? s.lib.lists.filter(l => l.name.toLowerCase().includes(words)).map(l => ({
+        id: l.id, uri: l.uri, name: l.name, owner: { display_name: l.own ? s.user.display_name : 'Someone' }, images: [],
+      })) : [];
+      return send(res, 200, { tracks: page(found, offset, limit, 'search'), albums: page(albumsFound, 0, limit, 'search'), artists: page(artistsFound, 0, limit, 'search'), playlists: page(playlistsFound, 0, limit, 'search') });
     }
     if (req.method === 'GET' && p === 'me/player/queue') {
       const now = current();
@@ -526,7 +570,7 @@ export async function startFakeSpotify({ certDir, clientId }) {
     }
     if (req.method === 'PUT' && p === 'me/player') {
       const b = json(), dev = b.device_ids?.[0];
-      if (!deviceOk(dev)) return apiError(res, 404, 'Device not found');
+      if (!deviceOk(dev) && dev !== 'phone') return apiError(res, 404, 'Device not found');
       if (!s.play) return apiError(res, 404, 'No active device found');
       s.play.device = dev;
       if (b.play) { setPos(position()); s.play.paused = false; }

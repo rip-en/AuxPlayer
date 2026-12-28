@@ -35,7 +35,7 @@ cannot update copies that still trust the old one.
    already use.
 
 2. Raise the version in `app\Cargo.toml`. It must be higher than the last release: `0.8.0` then
-   `0.8.1`, or `0.9.0` for a larger change.
+   `0.8.1`, or `0.9.0` for a larger change. Then run `cargo test`, `cargo clippy`, and `npm test` in `app\e2e`.
 
 3. Write what changed under a new heading in `CHANGELOG.md`.
 
@@ -49,7 +49,7 @@ cannot update copies that still trust the old one.
    powershell -ExecutionPolicy Bypass -File app\scripts\release.ps1 -NotesFile $notes
    ```
 
-   The script refuses uncommitted work, a version that is not higher, a dirty `main`, and a
+   The script runs `cargo test` and the end-to-end tests, then refuses uncommitted work, a version that is not higher, a dirty `main`, and a
    signature installed copies would not trust. If it stops halfway, run the same command again.
 
 After it prints the release URL, installed copies pick the update up within about 10 minutes. To
