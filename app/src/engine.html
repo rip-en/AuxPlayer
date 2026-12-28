@@ -198,21 +198,34 @@ async function loadPlaylists() {
 }
 // Once Spotify says it is asked too often, no more song lists are asked for until LIST_WAIT is up.
 const LIST_WAIT = 60000;
-let listsAfter = 0;
-async function loadTracks(id) {
+let listsAfter = 0, listsQuota = false;
+async function loadTracks(id, open) {
   // Songs stay right when the same account signs in again (to allow adding), so `me` decides.
   const out = [], asked = me;
   const reply = r => { if (asked === me) send({ t: 'tracks', id, ...r }); };
   // Not requested when the sign-in may not list them: the app offers to ask in the browser.
   if (id === LIKED && !may('user-library-read')) { reply({ items: [], readable: false, ask: true }); return; }
   try {
-    if (Date.now() < listsAfter) throw new Error('waiting, asked too often');
+    if (Date.now() < listsAfter && !(open && !listsQuota)) {
+      reply({ items: [], readable: false, quota: listsQuota, msg: listsQuota ? 'Spotify has paused library reading for a while.' : 'Couldn’t load the songs.' });
+      return;
+    }
     let next = null;
     // The Web API calls a playlist's songs "items" since 2026; older deployments used "tracks".
+    // A 404 on items means Spotify will not list this playlist (editorial lists still do).
     for (const path of id === LIKED ? ['me/tracks?limit=50'] : [`playlists/${id}/items?limit=100`, `playlists/${id}/tracks?limit=100`]) {
       const r = await api(path);
-      if (r.status === 404 && path.includes('/items')) continue;
+      if (r.status === 404 && path.includes('/items')) { reply({ items: [], readable: false }); return; }
+      if (r.status === 404 && path.includes('/tracks')) continue;
       if (r.status === 403) { reply({ items: [], readable: false, ask: id === LIKED }); return; }
+      if (r.status === 429) {
+        const said = await r.clone().json().catch(() => ({}));
+        const quota = JSON.stringify(said).includes('QUOTA_EXCEEDED');
+        listsAfter = Date.now() + LIST_WAIT;
+        listsQuota = quota;
+        reply({ items: [], readable: false, quota, msg: quota ? 'Spotify has paused library reading for a while.' : 'Couldn’t load the songs.' });
+        return;
+      }
       if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
       const page = await r.json();
       add(page); next = page.next;
@@ -232,7 +245,8 @@ async function loadTracks(id) {
       const tr = it && (it.item || it.track);
       if (!tr) { out.push({ name: 'Unavailable', artists: '', uri: '', ms: 0 }); continue; }
       out.push({ name: tr.name || '', artists: (tr.artists || tr.show && [tr.show] || []).map(a => a.name).join(', '),
-        uri: tr.uri || '', ms: tr.duration_ms || 0, ...id === LIKED && { img: pickImage(tr.album && tr.album.images, 56) } });
+        uri: tr.uri || '', ms: tr.duration_ms || 0, img: pickImage(tr.album && tr.album.images, 56),
+        album: (tr.album && tr.album.name) || '', added: it.added_at || '', released: (tr.album && tr.album.release_date) || '' });
     }
   }
 }
@@ -246,14 +260,14 @@ async function search(n, q) {
   const limited = () => reply({ msg: 'Spotify is limiting searches just now. Try again in a while.' });
   if (Date.now() < searchAfter) { limited(); return; }
   try {
-    const r = await api('search?type=track,album,artist&limit=10&q=' + encodeURIComponent(q), { once: true, cache: 'no-store' }); // no-store: the words stay out of the disk cache
+    const r = await api('search?type=track,album,artist,playlist&limit=10&q=' + encodeURIComponent(q), { once: true, cache: 'no-store' }); // no-store: the words stay out of the disk cache
     if (r.status === 429) {
       searchAfter = Date.now() + (Number(r.headers.get('Retry-After')) || SEARCH_WAIT) * 1000;
       limited();
       return;
     }
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    const page = await r.json(), items = [], albums = [], artists = [];
+    const page = await r.json(), items = [], albums = [], artists = [], playlists = [];
     for (const tr of page.tracks && page.tracks.items || []) {
       if (!tr || !tr.uri || !tr.album || !tr.album.uri) continue;
       items.push({ name: tr.name || '', artists: (tr.artists || []).map(a => a.name).join(', '),
@@ -268,7 +282,11 @@ async function search(n, q) {
       if (!ar || !ar.uri) continue;
       artists.push({ id: ar.id || '', uri: ar.uri, name: ar.name || '', img: pickImage(ar.images, 56) });
     }
-    reply({ items, albums, artists });
+    for (const pl of page.playlists && page.playlists.items || []) {
+      if (!pl || !pl.uri) continue;
+      playlists.push({ id: pl.id || '', uri: pl.uri, name: pl.name || '', artists: (pl.owner && pl.owner.display_name) || '', img: pickImage(pl.images, 56) });
+    }
+    reply({ items, albums, artists, playlists });
   } catch (e) { log('search: ' + e.message); reply({ msg: 'Couldn’t search. Press Enter to try again.' }); }
 }
 // Sends the browser to Spotify to allow more than this sign-in may do, for `what` (see `waiting`).
@@ -380,11 +398,83 @@ async function likeSong(m) {
 async function saveLibrary(uri, on) {
   const method = on ? 'PUT' : 'DELETE';
   let r = await api('me/library?uris=' + encodeURIComponent(uri), { method });
-  if (r.status === 404 || r.status === 410) {
+  if ((r.status === 404 || r.status === 410) && (uri || '').startsWith('spotify:track:')) {
     const id = (uri || '').split(':').pop();
     r = await api('me/tracks?ids=' + encodeURIComponent(id), { method });
   }
   return r;
+}
+async function loadSavedAlbums() {
+  const mine = session;
+  try {
+    const items = [];
+    let page = await apiJson('me/albums?limit=50');
+    while (page) {
+      for (const it of page.items || []) {
+        const al = it && (it.album || it);
+        if (!al || !al.uri) continue;
+        items.push({ id: al.id || '', uri: al.uri, name: al.name || '', artists: (al.artists || []).map(a => a.name).join(', '),
+          img: pickImage(al.images, 56) });
+      }
+      page = page.next ? await apiJson(page.next) : null;
+      if (mine !== session) return;
+    }
+    send({ t: 'saved', items });
+  } catch (e) {
+    log('saved: ' + e.message);
+    if (mine === session) send({ t: 'saved', items: [], msg: 'Couldn’t load saved albums. Try again.' });
+  }
+}
+async function saveItem(m) {
+  const mine = session;
+  try {
+    const r = await saveLibrary(m.uri, !!m.on);
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'savedItem', ok: true, uri: m.uri, on: !!m.on });
+    if ((m.uri || '').startsWith('spotify:album:')) loadSavedAlbums();
+    if ((m.uri || '').startsWith('spotify:playlist:')) loadPlaylists();
+  } catch (e) {
+    log('save: ' + e.message);
+    if (mine === session) send({ t: 'savedItem', ok: false, msg: 'Couldn’t update the library. Try again.' });
+  }
+}
+async function dropPlaylist(m) {
+  const mine = session;
+  try {
+    const r = await api('playlists/' + m.id + '/followers', { method: 'DELETE' });
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'dropped', ok: true, id: m.id, own: !!m.own });
+    loadPlaylists();
+  } catch (e) {
+    log('drop: ' + e.message);
+    if (mine === session) send({ t: 'dropped', ok: false, msg: m.own ? 'Couldn’t delete that playlist. Try again.' : 'Couldn’t unfollow that playlist. Try again.' });
+  }
+}
+async function loadDevices() {
+  const mine = session;
+  try {
+    const j = await apiJson('me/player/devices');
+    if (mine !== session) return;
+    send({ t: 'devices', items: (j.devices || []).map(d => ({ id: d.id || '', name: d.name || 'Device', active: !!d.is_active })) });
+  } catch (e) {
+    log('devices: ' + e.message);
+    if (mine === session) send({ t: 'devices', items: [], msg: 'Couldn’t load devices. Try again.' });
+  }
+}
+async function transferTo(m) {
+  const mine = session;
+  try {
+    const id = m.id || deviceId;
+    const r = await api('me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [id], play: true }) });
+    if (mine !== session) return;
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    send({ t: 'transferred', ok: true, id });
+  } catch (e) {
+    log('transfer: ' + e.message);
+    if (mine === session) send({ t: 'transferred', ok: false, msg: 'Couldn’t switch that device. Try again.' });
+  }
 }
 async function libraryHas(uri) {
   let r = await api('me/library/contains?uris=' + encodeURIComponent(uri));
@@ -478,7 +568,8 @@ async function loadAlbum(m) {
       for (const tr of page.items || []) {
         if (!tr) continue;
         items.push({ name: tr.name || '', artists: (tr.artists || []).map(a => a.name).join(', '),
-          uri: tr.is_playable === false ? '' : (tr.uri || ''), ms: tr.duration_ms || 0 });
+          uri: tr.is_playable === false ? '' : (tr.uri || ''), ms: tr.duration_ms || 0,
+          album: album.name || '', released: album.release_date || '' });
       }
       page = page.next ? await apiJson(page.next) : null;
       if (mine !== session) return;
@@ -492,13 +583,17 @@ async function loadAlbum(m) {
 async function loadArtist(m) {
   const mine = session;
   try {
-    const page = await apiJson('artists/' + m.id + '/albums?limit=20');
+    let page = await apiJson('artists/' + m.id + '/albums?limit=20');
     if (mine !== session) return;
     const albums = [];
-    for (const al of page.items || []) {
-      if (!al || !al.uri) continue;
-      albums.push({ id: al.id || '', uri: al.uri, name: al.name || '', artists: (al.artists || []).map(a => a.name).join(', '),
-        img: pickImage(al.images, 56) });
+    while (page) {
+      for (const al of page.items || []) {
+        if (!al || !al.uri) continue;
+        albums.push({ id: al.id || '', uri: al.uri, name: al.name || '', artists: (al.artists || []).map(a => a.name).join(', '),
+          img: pickImage(al.images, 56) });
+      }
+      page = page.next ? await apiJson(page.next) : null;
+      if (mine !== session) return;
     }
     send({ t: 'artist', id: m.id, name: m.name || '', albums });
   } catch (e) {
@@ -601,6 +696,9 @@ function sendState(s) {
     // What was just asked for, until the player has it.
     shuffle: pending.shuffle ? pending.shuffle.value : !!s.shuffle, repeat: pending.repeat ? pending.repeat.value : s.repeat_mode || 0, ctx: (s.context && s.context.uri) || '',
     name: tr.name || '', artists, album: (tr.album && tr.album.name) || '', uri: tr.uri || '',
+    albumId: (tr.album && (tr.album.id || (tr.album.uri || '').split(':').pop())) || '',
+    artistId: (tr.artists && tr.artists[0] && (tr.artists[0].id || (tr.artists[0].uri || '').split(':').pop())) || '',
+    artist: (tr.artists && tr.artists[0] && tr.artists[0].name) || '',
     // The playlist's copy of the song when Spotify plays a regional stand-in for it.
     from: (tr.linked_from && tr.linked_from.uri) || '',
     img: pickImage(tr.album && tr.album.images, 128) };
@@ -705,7 +803,7 @@ async function cmd(m) {
       case 'enqueue': await addQueue(m); break;
       case 'playUris': await playHere({ uris: m.uris }, still); break;
       case 'state': sendState(lastState); break;
-      case 'tracks': loadTracks(m.id); break;
+      case 'tracks': loadTracks(m.id, !!m.open); break;
       case 'search': search(m.n, m.q); break;
       case 'add': await addSong(m); break;
       case 'remove': await removeSong(m); break;
@@ -718,6 +816,11 @@ async function cmd(m) {
       case 'recent': await loadRecent(); break;
       case 'album': await loadAlbum(m); break;
       case 'artist': await loadArtist(m); break;
+      case 'saved': await loadSavedAlbums(); break;
+      case 'save': await saveItem(m); break;
+      case 'drop': await dropPlaylist(m); break;
+      case 'devices': await loadDevices(); break;
+      case 'transfer': await transferTo(m); break;
       case 'liked': await askFor(m); break;
       case 'play': {
         // With shuffle, the app gives a random song to start on: Spotify itself always starts with

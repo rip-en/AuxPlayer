@@ -11,15 +11,17 @@ const names = async app => (await app.names()).filter(n => /^(Liked Songs|Playli
 test('a pinned playlist stays under Liked Songs after a restart', async () => {
   t.fake.state.liked = likedSongs(1);
   let app = await t.start({ signedIn: true });
-  await app.waitFor('Liked Songs, 1 songs');
+  await app.waitFor('Liked Songs, 1 song');
+  await app.wheel(-3);
   await app.waitFor('Playlist 3, 5 songs');
   assert.equal(await app.control('Pin Liked Songs'), null, 'Liked Songs stays first without a pin');
   await app.press('Pin Playlist 3');
   await until(() => regValue('Pinned') === 'pl0002', 'the pin to be saved');
+  await app.wheel(10);
   await until(async () => (await names(app))[1]?.startsWith('Playlist 3'), 'Playlist 3 under Liked Songs');
 
   app = await t.restart();
-  await app.waitFor('Liked Songs, 1 songs');
+  await app.waitFor('Liked Songs, 1 song');
   const order = await names(app);
   assert.ok(order[0].startsWith('Liked Songs'), `Liked Songs stays first: ${order}`);
   assert.ok(order[1].startsWith('Playlist 3'), `the pin stays after a restart: ${order}`);
@@ -64,7 +66,7 @@ test('a new playlist can be made, renamed, and have its songs dragged', async ()
   await app.type('Road');
   await app.key(VK.enter);
   await until(() => t.fake.find('POST', '/v1/me/playlists').length, 'Spotify to be asked to make the playlist');
-  await app.waitFor('Road, 0 songs');
+  await until(async () => (await app.control('Road, 0 songs')) || (await app.wheel(-3), false), 'the new playlist');
 
   await app.press('Playlist 1, 5 songs');
   await app.press('Rename playlist');
@@ -86,12 +88,16 @@ test('a new playlist can be made, renamed, and have its songs dragged', async ()
 test('pinned playlists can be dragged into a saved order', async () => {
   t.fake.state.liked = likedSongs(1);
   const app = await t.start({ signedIn: true });
-  await app.waitFor('Liked Songs, 1 songs');
+  await app.waitFor('Liked Songs, 1 song');
   await app.press('Pin Playlist 1');
+  await app.wheel(-3);
   await app.press('Pin Playlist 3');
+  await app.wheel(10);
   await until(() => regValue('Pinned') === 'pl0000,pl0002', 'both pins to be saved');
-  // Playlist 3 is the second pin, under Playlist 1. Drag it up onto Playlist 1.
-  await app.mouse([80, 227], [80, 207], [80, 187]);
+  await app.waitFor('Playlist 1, 5 songs');
+  await app.waitFor('Playlist 3, 5 songs');
+  // Playlist 3 is the second pin, after Recently played and Saved albums. Drag it onto Playlist 1.
+  await app.mouse([80, 267], [80, 247], [80, 227]);
   await until(() => regValue('Pinned') === 'pl0002,pl0000', 'the pin order to change');
 });
 
@@ -103,6 +109,29 @@ test('a heart on a song row likes that song', async () => {
   await until(() => t.fake.find('PUT', '/v1/me/library').length, 'Spotify to be asked to like the song');
   await app.waitFor('Unlike Song 1.1');
   assert.equal(t.fake.state.liked[0]?.uri, 'spotify:track:t0x0');
+});
+
+test('clicking a song-row icon with the mouse uses the icon, not the song', async () => {
+  const app = await t.start({ signedIn: true });
+  await until(() => t.fake.device, 'the player to register');
+  await app.press('Playlist 1, 5 songs');
+  await app.waitFor('Like Song 1.1');
+  // First song row sits under the header; icons from the right: remove, add, queue, heart.
+  await app.mouse([194, 77]);
+  await until(() => t.fake.find('PUT', '/v1/me/library').length, 'the heart click to like the song');
+  await app.waitFor('Unlike Song 1.1');
+  assert.equal(t.fake.playback, null, 'the click did not play the song');
+  await app.mouse([222, 77]);
+  await until(() => t.fake.find('POST', '/v1/me/player/queue').length, 'the queue click to add the song');
+  assert.equal(t.fake.playback, null, 'the queue click did not play the song');
+  await app.mouse([250, 77]);
+  await app.waitFor('Add to Playlist 3');
+  assert.equal(t.fake.playback, null, 'the add click did not play the song');
+  await app.press(ID.back);
+  await app.waitFor('Remove Song 1.1');
+  await app.mouse([278, 77]);
+  await until(() => t.fake.find('DELETE', '/v1/playlists/pl0000/items').length, 'the remove click to take the song off');
+  assert.equal(t.fake.playback, null, 'the remove click did not play the song');
 });
 
 test('Recently played lists songs that were played', async () => {

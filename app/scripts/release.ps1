@@ -144,6 +144,15 @@ Step 'Running the tests'
 . .\scripts\env.ps1
 cargo test --quiet
 if ($LASTEXITCODE -ne 0) { throw 'The tests failed.' }
+cargo build --quiet
+if ($LASTEXITCODE -ne 0) { throw 'The debug build for the end-to-end tests failed.' }
+Push-Location (Join-Path $app 'e2e')
+try {
+    npm test
+    if ($LASTEXITCODE -ne 0) { throw 'The end-to-end tests failed.' }
+} finally {
+    Pop-Location
+}
 
 Step 'Building the release'
 Invoke-ReleaseBuild

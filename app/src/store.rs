@@ -112,14 +112,21 @@ pub fn set_u32(name: &str, v: u32) {
 }
 
 fn get_str(name: &str) -> String {
-    let mut buf = vec![0u16; 2048];
-    let mut len = (buf.len() * 2) as u32;
+    let mut len = 0u32;
+    let sized = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &reg_key(), &HSTRING::from(name), RRF_RT_REG_SZ, None, None, Some(&mut len)).is_ok()
+    };
+    if !sized || len < 2 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (len as usize / 2).max(1)];
+    let mut got = (buf.len() * 2) as u32;
     let ok = unsafe {
         RegGetValueW(HKEY_CURRENT_USER, &reg_key(), &HSTRING::from(name), RRF_RT_REG_SZ, None,
-            Some(buf.as_mut_ptr() as *mut _), Some(&mut len))
+            Some(buf.as_mut_ptr() as *mut _), Some(&mut got))
         .is_ok()
     };
-    if ok { String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]) } else { String::new() }
+    if ok { String::from_utf16_lossy(&buf[..(got as usize / 2).saturating_sub(1)]) } else { String::new() }
 }
 
 fn set_str(name: &str, v: &str) {
@@ -246,6 +253,68 @@ pub fn set_pinned(ids: &[String]) {
         delete_value("Pinned");
     } else {
         set_str("Pinned", &ids.join(","));
+    }
+}
+
+fn ids(name: &str) -> Vec<String> {
+    get_str(name)
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Playlist ids in the user's custom library order.
+pub fn list_order() -> Vec<String> {
+    ids("ListOrder")
+}
+
+pub fn set_list_order(order: &[String]) {
+    if order.is_empty() {
+        delete_value("ListOrder");
+    } else {
+        set_str("ListOrder", &order.join(","));
+    }
+}
+
+/// 0 is Spotify's recent order, 1 is the custom order.
+pub fn list_sort() -> u32 {
+    get_u32("ListSort", 0).min(1)
+}
+
+pub fn set_list_sort(sort: u32) {
+    set_u32("ListSort", sort.min(1));
+}
+
+pub fn song_sort() -> u32 {
+    get_u32("SongSort", 0).min(6)
+}
+
+pub fn set_song_sort(sort: u32) {
+    set_u32("SongSort", sort.min(6));
+}
+
+pub fn song_desc() -> bool {
+    get_u32("SongDesc", 0) != 0
+}
+
+pub fn set_song_desc(on: bool) {
+    set_u32("SongDesc", on as u32);
+}
+
+pub fn song_compact() -> bool {
+    get_u32("SongCompact", 0) != 0
+}
+
+pub fn set_song_compact(on: bool) {
+    set_u32("SongCompact", on as u32);
+}
+
+/// Removes Aux's settings key.
+pub fn forget_settings() {
+    unsafe {
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &reg_key());
     }
 }
 

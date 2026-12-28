@@ -269,10 +269,10 @@ test('songs in the user’s own playlists come first, and the playlist goes on f
   const app = await open();
   await app.type('vu');
   // Best first: names that start with it, in the playlists' order.
-  await until(async () => (await own(app)).length === 3, 'three of the four songs');
+  await until(async () => (await own(app)).length === 3, 'three of the five songs');
   assert.deepEqual(await own(app), ['Vu, Liked by Singer 2, in Liked Songs', 'Vu at Night by Artist 2, in Playlist 3', 'Déjà Vu by Artist 4, in Playlist 1']);
-  await app.waitStatus(/^4 in your playlists\. /);
-  assert.deepEqual(read(), ['pl0000', 'pl0002', 'pl0004'], 'only the playlists Spotify lists songs for, once each');
+  await app.waitStatus(/^5 in your playlists\. /);
+  assert.deepEqual(read(), ['pl0000', 'pl0002', 'pl0004', 'pl0001', 'pl0003'], 'own playlists before followed ones, once each');
 
   await app.press('Vu at Night by Artist 2, in Playlist 3');
   await app.waitFor('Vu at Night by Artist 2, in Playlist 3, playing');
@@ -284,7 +284,8 @@ test('songs in the user’s own playlists come first, and the playlist goes on f
   await until(() => regValue('LastPlaylist') === 'spotify:playlist:pl0002', 'the playlist to be remembered');
 
   // The rest show when asked for.
-  await app.press('Show all 4 in your playlists');
+  await app.press('Show all 5 in your playlists');
+  await app.waitFor('Not Yours Vu by Artist 1, in Playlist 2');
   await app.waitFor('Meadow Vu by Artist 5, in Playlist 5');
   assert.equal(await app.control(ID.allOwn), null);
   // A liked song plays by itself, wherever it has moved to.
@@ -298,14 +299,14 @@ test('the playlists are read once, and none while the search is shut', async () 
   await pause(300);
   assert.deepEqual(read(), []);
   await app.press('Search');
-  await until(() => read().length === 3, 'the playlists to be read');
+  await until(() => read().length === 5, 'the playlists to be read');
   await app.type('meadow vu');
   await app.waitFor('Meadow Vu by Artist 5, in Playlist 5');
   await app.hide();
   await app.press('Search');
   await app.type('meadow vu');
   await app.waitFor('Meadow Vu by Artist 5, in Playlist 5');
-  assert.equal(read().length, 3);
+  assert.equal(read().length, 5);
   assert.ok(!app.log.some(l => /meadow/i.test(l)), 'what was typed is not logged');
 });
 
@@ -323,7 +324,7 @@ test('songs show as their playlist arrives, and one that fails is tried again ne
   release();
   await app.waitFor('Vu at Night by Artist 2, in Playlist 3');
   assert.equal(await focused(app), 'Déjà Vu by Artist 4, in Playlist 1', 'the focus stays on its song');
-  await until(() => read().length === 3, 'the last playlist to be asked for');
+  await until(() => read().length === 5, 'the last playlist to be asked for');
   await app.press(ID.back);
   await app.press('Search');
   await app.type('meadow vu');
@@ -335,7 +336,7 @@ test('Spotify failing leaves the user’s own songs', async () => {
   const app = await open();
   t.fake.fail('GET', SEARCH, 500);
   await app.type('vu');
-  await app.waitStatus(/^3 in your playlists\. Couldn’t search/);
+  await app.waitStatus(/^4 in your playlists\. Couldn’t search/);
   assert.equal((await own(app)).length, 3);
 });
 
@@ -367,6 +368,7 @@ test('a playlist refused for asking too often stops the reading', async () => {
   await app.press('Search');
   await pause(500);
   assert.deepEqual(read(), ['pl0000'], 'nothing more is asked');
+  await app.waitStatus(/paused library reading/);
 });
 
 // ---- The playlist open --------------------------------------------------------------------------
@@ -426,13 +428,21 @@ test('typing in a playlist searches it, and the keyboard picks', async () => {
   assert.equal((await songs(app)).length, 5, 'Back shows the playlist again');
 });
 
-test('a playlist Spotify won’t list has nothing to search', async () => {
+test('a followed playlist can be searched', async () => {
   const app = await start();
   await app.press('Playlist 2, 5 songs');
-  await app.waitStatus(/^Spotify only lists/);
+  await app.waitFor('Song 2.1 by Artist 1');
+  await app.press(ID.search);
+  await app.type('song 2.3');
+  await app.waitStatus('1 song found');
+});
+
+test('a Spotify-owned list has nothing to search', async () => {
+  t.fake.state.lib.lists[1].spotify = true;
+  const app = await start();
+  await app.press('Playlist 2, 5 songs');
+  await app.waitStatus(/doesn’t list the songs/);
   assert.equal(await app.control(ID.search), null);
-  await app.type('song');
-  assert.equal(await app.control(ID.searchBox), null);
 });
 
 test('Liked Songs still loading says it is searching', async () => {

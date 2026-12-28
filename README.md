@@ -6,7 +6,7 @@
 
 This is a fork of [ahizechi/Aux](https://github.com/ahizechi/Aux). It keeps the original taskbar player and adds
 playlist pins, creating and editing playlists, adding and liking songs, recently played, album and artist search,
-a queue tab, control of other Windows players, and a Black theme. Installed copies of this fork update from
+a queue tab, control of other Windows players, a Black theme, song sorting, saved albums, and Spotify devices. Installed copies of this fork update from
 [rip-en/AuxPlayer](https://github.com/rip-en/AuxPlayer), not from the original Aux releases.
 
 Aux plays your Spotify playlists from a small player on the taskbar, so you don't need the Spotify app open. Pick a
@@ -17,12 +17,16 @@ the Spotify app, a browser or VLC, show under **Other players** so you can contr
 https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 
 <p>
-  <img src="docs/images/flyout.png" height="265" alt="The Aux panel: Playlists and Queue tabs, Liked Songs, Recently played, and the playlists with a plus to make a playlist, pin buttons and song counts, and below them the current song with like, add and volume, a progress bar, and shuffle, previous, pause, next and repeat buttons">
-  <img src="docs/images/queue.png" height="265" alt="The Queue tab: upcoming songs under Next up, each with a heart, and Playlists and Queue tabs above the list">
+  <img src="docs/images/flyout.png" height="265" alt="The Aux panel: Playlists and Queue tabs, Liked Songs, Recently played, Saved albums, and the playlists with a plus to make a playlist, pin buttons and song counts, and below them the current song with devices, like, add and volume, a progress bar, and shuffle, previous, pause, next and repeat buttons">
+  <img src="docs/images/queue.png" height="265" alt="The Queue tab: the song playing under Now playing, then upcoming songs under Next up, each with a heart, and Playlists and Queue tabs above the list">
   <img src="docs/images/players.png" height="265" alt="Other players above the Spotify playlists: VLC and Opera GX listed under Other players, then Playlists with Liked Songs">
   <img src="docs/images/search.png" height="265" alt="Search in Aux: the box says neon hours, with a song from your own playlists listed first and songs from Spotify below, each with a heart, a queue button and an add button">
-  <img src="docs/images/songs.png" height="265" alt="A playlist opened in Aux: its songs listed by title, artist and length, with a heart, queue, add and remove on each row, and the first one playing">
-  <img src="docs/images/settings.png" height="265" alt="Aux settings: System, Light, Dark and Black theme, accent colour, tick boxes for Cover colour, Glass, Song title, Startup and Media keys, Shortcuts, Sign out, Version 0.9.0, and Quit">
+  <img src="docs/images/songs.png" height="265" alt="A playlist opened in Aux: sort, search, play and shuffle at the top, songs listed by title, artist and length, with a heart, queue, add and remove on each row, and one song playing">
+  <img src="docs/images/sort.png" height="265" alt="The song sort menu: Custom order, Title, Artist, Album, Recently added, Release date, Duration, Compact and List">
+  <img src="docs/images/album.png" height="265" alt="An album opened in Aux, with sort, save, play and shuffle at the top">
+  <img src="docs/images/saved.png" height="265" alt="Saved albums in Aux, listing an album by its name and artist">
+  <img src="docs/images/devices.png" height="265" alt="Spotify devices in Aux: This PC playing here, and Phone">
+  <img src="docs/images/settings.png" height="265" alt="Aux settings: System, Light, Dark and Black theme, accent colour, tick boxes for Cover colour, Glass, Song title, Scroll titles, Startup and Media keys, Sort, and Version 0.9.1">
 </p>
 <p>
   <img src="docs/images/cover-colour.png" height="300" alt="Cover colour: the panel taking its colours from the cover of the song playing">
@@ -30,14 +34,16 @@ https://github.com/user-attachments/assets/764023ea-187c-4096-8c30-8e4a0e2446d8
 </p>
 <p>
   <img src="docs/images/widget.png" height="47" alt="The Aux player on the taskbar: the song's cover, title and artist with a progress line, and previous, play and next buttons">
+  <img src="docs/images/widget-scroll.png" height="47" alt="Scroll titles on: a long song name sliding across the taskbar player">
 </p>
 
 ## What you need
 
 - Windows 10 or 11.
+- The **Microsoft Edge WebView2 Runtime**. Windows 11 already has it. On Windows 10, install it from Microsoft if Aux says it is missing.
 - **Spotify Premium**, if you want Aux to play your playlists. Spotify's web player only plays for Premium accounts.
   Other Windows players can be controlled without signing in.
-- A free **Spotify app** of your own, made on Spotify's developer site. Aux walks you through it the first time you
+- A free **Spotify app** of your own, on the Personal tier, made on Spotify's developer site. Aux walks you through it the first time you
   sign in, and it takes a couple of minutes. [Why?](#why-do-i-need-my-own-spotify-app)
 
 ## Download
@@ -80,26 +86,28 @@ was written), and each of them needs Premium. Or they can make their own app the
   play it. On a song row, the queue button adds that song to the queue. Spotify's public API cannot reorder or remove
   queued songs, so those stay in the Spotify app.
 - **Play a playlist:** click it to open it, then click the play or shuffle icon at the top, or click a song.
-  Spotify only lists the songs of playlists you made yourself; you can still play or shuffle any other playlist.
+  Aux lists the songs of playlists you made and playlists you follow. A playlist Spotify owns can still be played or shuffled.
   The bars icon marks the playlist playing, and the back arrow takes you to your playlists.
+- **Sort songs:** the sort icon on a playlist, Liked Songs, or an album opens Custom order, Title, Artist, Album, Recently added, Release date, and Duration, and Compact or List. Click the same sort again to reverse it. Playing a song then follows the order on screen. Dragging a song still changes a playlist you own only in Custom order.
 - **Pin a playlist:** click the pin on a playlist to keep it at the top of the list, under Liked Songs. Drag a pinned
   playlist to change its place among the others. Pins and their order stay after Aux restarts.
+- **Arrange playlists:** drag a playlist, or focus it and press Alt+Up or Alt+Down. Settings **Sort** keeps Spotify’s **Recent** order or your **Custom** order. A new playlist appears above a custom order until you move it.
 - **Make or change a playlist:** **+** on the Playlists heading makes a private playlist. Click the name of a playlist
-  you own to rename it. Drag a song in that playlist to change its order. Liked Songs and playlists you follow stay
-  in Spotify's order.
+  you own to rename it. Drag a song in that playlist to change its order. Liked Songs stay in Spotify's order. At the end of a playlist you can unfollow it, or delete one you own after confirming.
 - **Other players:** Windows media players that are open, such as the Spotify app, a browser or VLC, show under
   **Other players**, above your Spotify playlists. Click one to control it from the taskbar. Aux's own Spotify player
   is the dock at the bottom, not one of those rows. To go back to it, click **Aux** under Other players, or play a
   playlist.
-- **Recently played:** under Liked Songs. It lists the songs Spotify played last. Click one to play it. If you signed
+- **Recently played:** under Liked Songs. It lists the songs Spotify played last. Click one to play it from that list. If you signed
   in before Aux had this, your browser asks once whether Aux may see them.
+- **Saved albums:** under Recently played. Open one like an album from search. Save or unsave an album from its header, or from a heart on an album in search.
 - **Search:** click the magnifying glass at the top of the panel, or just start typing. On your playlists it looks
-  through the songs in Liked Songs and the playlists you made, then songs, albums and artists on Spotify. A song of
+  through the songs in Liked Songs, the playlists you made, and the playlists you follow, then songs, albums, artists, and playlists on Spotify. A song of
   yours plays from its playlist, which carries on after it; a song from Spotify plays from its album. Open an album
-  to see its songs, or an artist to see their albums. Inside a playlist it looks through just that playlist. Search
-  finds songs by title or artist.
+  to see its songs, or an artist to see their albums. A playlist or album in the results can be followed or saved. Inside a playlist it looks through just that playlist. Search
+  finds songs by title or artist. If Spotify pauses library reading, Aux keeps the songs already loaded and says so.
 - **Control playback:** the buttons along the bottom are shuffle, previous, play or pause, next and repeat. Click or
-  drag the progress bar to jump, and click the speaker for the volume.
+  drag the progress bar to jump, and click the speaker for the volume. The device button lists Spotify devices and moves playback to the one you pick. While Aux is playing, click the cover to open the album, or the artist line to open the artist.
 - **Liked Songs:** they come first in the list, and play and shuffle like a playlist. If you signed in before Aux had
   them, open Liked Songs and click **Allow in browser** to see the songs. You can play them without that.
 - **Add a song to a playlist:** click **+** on a song, or beside the speaker, then pick the playlist. When a playlist
@@ -120,8 +128,11 @@ was written), and each of them needs Premium. Or they can make their own app the
   - **Glass:** the whole panel is a sheet of glass, with your desktop showing softly through it. To do this Aux takes a
     picture of the screen behind the panel as it opens. It is only ever in memory, and is gone when the panel closes.
   - **Song title:** show the song's title and artist on the taskbar. Untick it for just the cover and buttons.
+  - **Scroll titles:** slide a song or artist name that does not fit on the taskbar. Off until you tick it. Names that fit stay still. When Windows animations are off, a long name ends in an ellipsis.
   - **Startup:** start Aux with Windows.
   - **Media keys:** let Aux take the keyboard's play, pause, next and previous keys.
+  - **Sort:** **Recent** keeps Spotify’s playlist order. **Custom** keeps the order you drag.
+  - **Uninstall:** asks you to confirm, then removes Aux from this PC.
 
 ## Updates
 
@@ -144,16 +155,9 @@ on GitHub. It doesn't collect anything about you.
 
 ## Uninstall
 
-1. Open Aux, go to **Settings**, untick **Startup**, then click **Quit**.
-2. Press **Win + R**, paste `%LOCALAPPDATA%\Programs\AuxPlayer`, press Enter, and delete the folder that opens. Do
-   the same for `%LOCALAPPDATA%\AuxPlayer`, which holds the web player's files.
-3. Press **Win + R**, paste `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, press Enter, and delete the
-   `Aux` shortcut.
-4. To remove your sign-in: open **Credential Manager** from the Start menu, choose **Windows Credentials**, and
-   remove `Aux/SpotifyRefreshToken`.
-5. To remove its settings: press **Win + R**, type `regedit`, press Enter, go to `HKEY_CURRENT_USER\Software\Aux` and
-   delete that key.
-6. If you won't use it again, delete your app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+Open **Settings** and click **Uninstall**, then **Confirm uninstall**. Aux removes the install folder, its data folder, the Start menu shortcut, the Startup entry, the sign-in in Credential Manager, and its settings.
+
+If you won't use it again, delete your app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
 
 ## Questions and problems
 

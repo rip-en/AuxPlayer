@@ -44,13 +44,18 @@ END
 "#
     );
     std::fs::write(out_dir.join("version.rc"), info).expect("write version.rc");
+    let manifest = std::fs::read_to_string("res/auxplayer.manifest").expect("manifest");
+    let manifest = manifest.replace("version=\"0.2.0.0\"", &format!("version=\"{major}.{minor}.{patch}.0\""));
+    std::fs::write(out_dir.join("auxplayer.manifest"), manifest).expect("write manifest");
+    let rc = std::fs::read_to_string("res/auxplayer.rc").expect("rc").replace("auxplayer.ico", "res/auxplayer.ico");
+    std::fs::write(out_dir.join("auxplayer.rc"), rc).expect("write rc");
     let out = out_dir.join("auxplayer.res");
     let ok = Command::new("rc.exe")
         .args(["/nologo", "/i"])
         .arg(&out_dir)
         .arg("/fo")
         .arg(&out)
-        .arg("res/auxplayer.rc")
+        .arg(out_dir.join("auxplayer.rc"))
         .status()
         .map(|s| s.success())
         .unwrap_or(false);

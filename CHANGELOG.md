@@ -2,6 +2,32 @@
 
 What changed in each version of Aux, newest first.
 
+## [0.9.1] - 2026-12-28
+
+### Added
+
+- Like, queue, add, and remove on a song row take the click. The song plays when the rest of the row is clicked.
+- Songs in a playlist you follow are listed, played, and searched. A playlist Spotify owns can still be played.
+- Search loads your own playlists before ones you follow, and says when Spotify has paused library reading.
+- Sort on a playlist, Liked Songs, or an album: Custom order, Title, Artist, Album, Recently added, Release date, Duration, and Compact or List. Click the same sort again to reverse it.
+- Drag any playlist to arrange the library, or move the focused one with Alt+Up and Alt+Down. Settings can keep Spotify’s Recent order or a Custom order.
+- An album has Play and Shuffle. An artist lists every album. Back from an album opened from an artist returns to that artist.
+- The Queue tab shows the song playing above Next up.
+- Recently played asks Allow in browser when the sign-in is older, and playing a song there plays from that list.
+- Saved albums, save or follow from an album or from search, and unfollow or delete a playlist.
+- A device button on the dock lists Spotify devices and moves playback to the one you pick.
+- The dock cover opens the album, and the artist line opens the artist, while Aux is playing.
+- Settings has **Scroll titles**, which slides a long song or artist name on the taskbar.
+- Settings has **Uninstall**.
+
+### Changed
+
+- Playlist song counts say “1 song” and “2 songs”.
+- Empty Liked Songs says a song can be liked here or in Spotify.
+- Setup and the README say Personal tier for a Spotify app you make.
+- README What you need lists the Microsoft Edge WebView2 Runtime.
+- README pictures show the 0.9.1 panel, including Version 0.9.1.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

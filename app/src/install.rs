@@ -98,6 +98,16 @@ pub fn add_to_start_menu() {
     }
 }
 
+/// Removes the Start menu shortcut and the install folder, for Uninstall.
+pub fn remove_install() {
+    if let Some(dir) = start_menu_dir() {
+        let _ = std::fs::remove_file(dir.join("Aux.lnk"));
+    }
+    if let Some(dir) = install_dir() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Removes what an earlier update or install left beside the installed copy.
 pub fn clean_up() {
     if let Some(target) = exe() {
